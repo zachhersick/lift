@@ -101,7 +101,8 @@ const SESSION = {
     minutes: { type: "integer", minimum: 1, maximum: 600, description: "Estimated duration." },
     description: { type: "string", maxLength: 200 },
     instructions: { type: "string", maxLength: 2000, description: "Shown when the user opens the session." },
-    routine: { type: "string", maxLength: 100, description: "Use a shared routine instead of exercises: a ref from this call's routines, or a routine id from get_splits. Its exercises, kind, time and instructions come from the routine." },
+    routine: { type: "string", maxLength: 100, description: "Use a shared routine instead of exercises: a ref from this call's routines, or a routine id from get_splits. Its exercises, kind, time and instructions come from the routine (any exercises given are ignored). Not for a day's main session." },
+    routine_id: { type: "string", description: "Same as routine, as get_splits returns it." },
     exercises: EXERCISE_LIST
   },
   required: ["name"]
@@ -300,6 +301,7 @@ export const TOOLS = [
 // grant 2 (`g`, see GRANT in oauth.js).
 const SPLIT_TOOLS = new Set(["get_splits", "get_exercises", "create_exercise", "create_split", "update_split", "save_routine", "get_current_training_day", "get_training_history"]);
 export const PROGRAM_TOOLS = new Set(["save_routine", "get_current_training_day", "get_training_history"]);
+const UPGRADE = "This connection was approved before Lift could share training history and assessments. Remove the connector and add it again to allow them.";
 
 const rpcError = (code, message) => Object.assign(new Error(message), { rpc: code });
 const toolError = (message) => Object.assign(new Error(message), { tool: true });
@@ -469,8 +471,9 @@ function readSessions(list, ctx, existingIds = new Set()) {
     const name = clean(session.name, 60);
     if (!name) throw toolError("Every session needs a name.");
     if (session.id !== undefined && String(session.id) !== MAIN_SESSION && !existingIds.has(String(session.id))) throw toolError(`Session id "${session.id}" isn't one of this day's sessions. Leave it out for a new session.`);
-    const routineId = session.routine !== undefined ? routineFor(session.routine, ctx) : null;
-    if (routineId && session.exercises !== undefined) throw toolError(`${name}: give either routine or exercises, not both.`);
+    const shared = session.routine ?? session.routine_id;
+    const routineId = shared !== undefined && shared !== null ? routineFor(shared, ctx) : null;
+    if (routineId && String(session.id) === MAIN_SESSION) throw toolError(`${name}: a day's main session keeps its own exercises and can't use a routine. Leave its id out, or give it exercises.`);
     return compact({
       id: session.id !== undefined ? String(session.id) : undefined,
       name,
@@ -511,7 +514,11 @@ function readDays(days, ctx, existingDays = new Map()) {
       const { sessions, exercises } = readSessions(day.sessions, ctx, known);
       return { ...base, sessions, exercises };
     }
-    if (rest) return { ...base, exercises: [] };
+    const had = existingDays.get(String(day.id))?.sessions;
+    // A day turned into a rest day keeps only its optional sessions, so it
+    // can't hold up the rotation.
+    if (rest) return { ...base, exercises: [], ...(Array.isArray(had) ? { sessions: had.filter((session) => session.id !== MAIN_SESSION && session.required === false) } : {}) };
+    if (day.exercises !== undefined && Array.isArray(had) && !had.some((session) => session.id === MAIN_SESSION)) throw toolError(`${name} has sessions but no main session, so its exercises would show nowhere. Pass sessions instead.`);
     return day.exercises === undefined ? base : { ...base, exercises: readExerciseList(day.exercises, ctx) };
   });
 }
@@ -529,24 +536,29 @@ function readRoutines(list, ctx) {
       return String(routine.id);
     }
     if (!routine.ref) throw toolError("Every routine needs a ref (or the id of an existing one).");
-    const id = fromRef("rt", `routine|${routine.ref}`);
+    // Refs given with a split belong to that split, so two programs that
+    // both call theirs "mobility" don't overwrite each other.
+    const id = fromRef("rt", `routine|${ctx.routineScope || ""}|${routine.ref}`);
     if (ctx.routineRefs.has(String(routine.ref))) throw toolError(`Routine ref "${routine.ref}" is used twice.`);
     ctx.routineRefs.set(String(routine.ref), id);
     return id;
   });
+  // Updating keeps whatever a call leaves out.
   return list.map((routine, i) => {
-    const name = clean(routine.name, 60);
+    const existing = ctx.routines.get(ids[i]) || {};
+    const name = clean(routine.name, 60) || existing.name;
     if (!name) throw toolError("Every routine needs a name.");
+    const keep = (field, read) => (routine[field] === undefined ? existing[field] : read());
     return compact({
-      ...(ctx.routines.get(ids[i]) || {}),
+      ...existing,
       id: ids[i],
       kind: "routine",
       name,
-      category: category(routine.category, ctx.routines.get(ids[i])?.category || "corrective"),
-      minutes: whole(routine.minutes, 1, 600, "minutes"),
-      description: text(routine.description, 200),
-      instructions: text(routine.instructions, 2000),
-      exercises: readExerciseList(routine.exercises || [], ctx, `${name}'s exercises`),
+      category: category(routine.category, existing.category || "corrective"),
+      minutes: keep("minutes", () => whole(routine.minutes, 1, 600, "minutes")),
+      description: keep("description", () => text(routine.description, 200)),
+      instructions: keep("instructions", () => text(routine.instructions, 2000)),
+      exercises: keep("exercises", () => readExerciseList(routine.exercises, ctx, `${name}'s exercises`)) || [],
       source: ctx.app || undefined,
       deleted: false
     });
@@ -822,10 +834,14 @@ export function createMcp({ store, app = null, grant = 1 }) {
       const again = loaded.splits.find((split) => split.id === id);
       if (again) return { created: publicSplit(again, loaded.exercises, loaded.routines), already_existed: true };
       if (loaded.splits.length >= MAX_SPLITS) throw toolError(`Lift holds up to ${MAX_SPLITS} splits. Ask the user to delete one in the Split tab.`);
-      const ctx = context(loaded);
+      if (args.routines !== undefined && grant < 2) throw toolError(UPGRADE);
+      const ctx = { ...context(loaded), routineScope: id };
       const exercises = readNewExercises(args.new_exercises, ctx);
       const routines = readRoutines(args.routines, ctx);
-      const days = readDays(args.days, ctx).map((day, position) => dayRecord(id, day, position));
+      // A new split's days are all new: ids given are ignored, so a call
+      // can never write over an existing record.
+      const fresh = Array.isArray(args.days) ? args.days.map(({ id: _id, ...day }) => day) : args.days;
+      const days = readDays(fresh, ctx).map((day, position) => dayRecord(id, day, position));
       await writeAll([...exercises, ...routines, { id, kind: "split", name, source: app, createdAt: now, deleted: false }, ...days], now);
       const after = await splitData();
       return {
@@ -858,7 +874,8 @@ export function createMcp({ store, app = null, grant = 1 }) {
         const { days, current, ...record } = split;
         changes.push({ ...record, name, deleted: false });
       }
-      const ctx = context(loaded);
+      if (args.routines !== undefined && grant < 2) throw toolError(UPGRADE);
+      const ctx = { ...context(loaded), routineScope: split.id };
       changes.push(...readNewExercises(args.new_exercises, ctx), ...readRoutines(args.routines, ctx));
       if (args.days !== undefined) {
         const existing = new Map(split.days.map((day) => [day.id, day]));
@@ -965,7 +982,7 @@ export function createMcp({ store, app = null, grant = 1 }) {
       const tool = tools[params.name];
       if (!tool) throw rpcError(-32602, `Unknown tool: ${params.name}`);
       if (SPLIT_TOOLS.has(params.name) && !app) return { content: [{ type: "text", text: "This connection was approved before Lift had split tools. Remove the connector and add it again to allow them." }], isError: true };
-      if (PROGRAM_TOOLS.has(params.name) && grant < 2) return { content: [{ type: "text", text: "This connection was approved before Lift could share training history and assessments. Remove the connector and add it again to allow them." }], isError: true };
+      if (PROGRAM_TOOLS.has(params.name) && grant < 2) return { content: [{ type: "text", text: UPGRADE }], isError: true };
       try {
         const result = await tool(params.arguments || {}, now);
         return { content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: result, isError: false };

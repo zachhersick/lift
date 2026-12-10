@@ -1127,6 +1127,48 @@ test("the current training day and history are read only, owner-scoped and need 
   assert.ok(after.includes("get_training_history"));
 });
 
+test("connector review fixes: no overwriting by id, partial routine updates, older grants, main and rest sessions", async () => {
+  const app = createApp({ store: new MemoryStore(), env });
+  const token = (await connectAt(app, CLAUDE)).tokens.access_token;
+  const t = Date.now() - 3_600_000;
+  await phoneSync(app, [record("w1", t, { startedAt: t, finishedAt: t + 1000 }), { id: "settings", kind: "settings", unit: "kg", updatedAt: t }]);
+  // Day ids in create_split are ignored, so nothing can be written over.
+  const sneaky = await callTool(app, token, "create_split", { name: "Sneaky", days: [{ id: "settings", name: "A" }, { id: "w1", name: "B" }] });
+  assert.equal(sneaky.isError, false);
+  const records = (await phoneSync(app)).body.records;
+  assert.equal(records.find((r) => r.id === "w1").kind, "workout");
+  assert.equal(records.find((r) => r.id === "settings").kind, "settings");
+  // A partial routine update keeps what it leaves out.
+  const made = (await callTool(app, token, "create_split", PROGRAM_ARGS)).structuredContent;
+  const routineId = made.routines[0].id;
+  const renamed = await callTool(app, token, "save_routine", { id: routineId, name: "Renamed" });
+  assert.equal(renamed.structuredContent.routine.exercises.length, 1, "exercises kept");
+  assert.equal(renamed.structuredContent.routine.minutes, 25);
+  // Two programs using the same routine ref don't share (or overwrite) a routine.
+  const second = (await callTool(app, token, "create_split", { ...PROGRAM_ARGS, ref: "program-other", name: "Other" })).structuredContent;
+  assert.notEqual(second.routines[0].id, routineId);
+  assert.equal((await callTool(app, token, "get_splits")).structuredContent.routines.find((r) => r.id === routineId).name, "Renamed");
+  // A main session can't use a routine, and echoing get_splits back keeps routine links.
+  const upper = made.created.days[0];
+  const mainRoutine = await callTool(app, token, "update_split", { id: made.created.id, days: [{ id: upper.id, name: "Upper A", sessions: [{ id: "main", name: "Gym", routine: routineId }] }] });
+  assert.match(mainRoutine.content[0].text, /main session/);
+  const echoed = await callTool(app, token, "update_split", { id: made.created.id, days: [{ id: upper.id, name: upper.name, sessions: upper.sessions }, ...made.created.days.slice(1).map((d) => ({ id: d.id, name: d.name, rest: d.rest, sessions: d.sessions }))] });
+  assert.equal(echoed.isError, false, echoed.content?.[0]?.text);
+  assert.equal(echoed.structuredContent.updated.days[0].sessions[1].routine_id, routineId, "still shared");
+  // Turning a day into a rest day drops its required sessions, keeping optional ones.
+  const rested = await callTool(app, token, "update_split", { id: made.created.id, days: [{ id: upper.id, name: "Rest now", rest: true }] });
+  assert.deepEqual(rested.structuredContent.updated.days[0].sessions.map((s) => [s.name, s.required]), [["Bike", false]]);
+  // A day with sessions but no main session refuses a single-list update.
+  const noMain = await callTool(app, token, "update_split", { id: made.created.id, days: [{ id: upper.id, name: "Rest now", exercises: [{ exercise_id: "b_bench-press" }] }] });
+  assert.match(noMain.content[0].text, /no main session/);
+  // A connection from before grant 2 can't write routines through the split tools.
+  const older = seal("access", { sub: "zach@example.com", c: "x", v: "1", t: Date.now(), a: "claude" }, SECRET, { ttl: 60_000 });
+  const refused = await callTool(app, older, "update_split", { id: made.created.id, routines: [{ ref: "sneaky", name: "Sneaky" }] });
+  assert.match(refused.content[0].text, /add it again/);
+  const olderCreate = await callTool(app, older, "create_split", { name: "x", days: [{ name: "d" }], routines: [{ ref: "r", name: "r" }] });
+  assert.equal(olderCreate.isError, true);
+});
+
 test("sync accepts split records, tombstones included", () => {
   const [kept, tombstone] = cleanChanges([{ id: "s1", kind: "split", name: "Ski", updatedAt: 5 }, { id: "s2", kind: "split", name: "Old", deleted: true, updatedAt: 6 }]);
   assert.equal(kept.kind, "split");
