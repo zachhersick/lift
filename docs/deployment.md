@@ -108,7 +108,7 @@ The connector reads and writes only the account that approved it. The tools:
 | `update_meal` | Corrects a meal already logged. |
 | `delete_meal` | Removes a meal logged by mistake. |
 | `get_day` | A day's meals and totals against your targets, what's left, and micronutrients against Daily Values. |
-| `get_coaching_context` | Weekly calories and protein, training volume, bodyweight trend against your goal, measured maintenance, your main lifts' e1RM progress and stalls, and your current split with its next day. |
+| `get_coaching_context` | Weekly calories and protein, strength training volume, bodyweight trend against your goal, measured maintenance, your main lifts' e1RM progress and stalls, and your current split with its next day. With grant 2, also `program`: the training day you're on, recent sessions, required and optional adherence, gym and corrective frequency, cardio minutes, left/right comparisons, recent assessments and discomfort or technique notes. |
 | `get_splits` | Every split with its days, each day's sessions and their exercises and prescriptions, the shared routines, which split is current, and the next day in its rotation. |
 | `get_exercises` | The exercise library and your own, with ids, muscles, equipment, tracking type, kind (strength, corrective, mobility…) and sides. |
 | `create_exercise` | Adds an exercise a split needs that isn't in the library, including corrective, mobility, timed, distance and unilateral exercises. |
@@ -117,6 +117,9 @@ The connector reads and writes only the account that approved it. The tools:
 | `save_routine` | Creates or updates a shared routine (a session several days use). |
 | `get_current_training_day` | The training day you're on, each session's status (done, in progress, skipped, later, remaining) and time, and earlier unfinished days. Read only. |
 | `get_training_history` | Your logged workouts, with each session, category and completed sets (per side, RIR, discomfort and notes). Read only. |
+| `get_assessments` | Your assessments by name, with each measurement, the difference between sides (and as a percentage of the larger side where that makes sense), and the change since the previous and first. |
+| `create_assessment` | Records an assessment you measured; a repeated `ref` doesn't record it twice. |
+| `update_assessment` | Corrects a recorded assessment. |
 
 Meals are dated in your time zone (the app tells the server which one). Everything reaches the phone on its next sync, which also runs whenever you open Fuel or Split.
 

@@ -13,6 +13,7 @@
 //   volume     muscles and groups, weekly sets, streaks, rings, bodyweight average
 //   nutrition  macros, micronutrients, intake, weight trend, maintenance, targets
 //   coach      strength momentum, the coaching context, insights() cards
+//   assessments  functional measurements: series, side-to-side differences
 //   analyzer   analyzeSplit() and applySplitEdit()
 //   social     units, Pro features, badges, profile summary, leaderboard, names
 
@@ -148,8 +149,16 @@ export {
   REVIEW_MIN_LIFTS,
   liftsThisWeek,
   coachingContext,
+  programContext,
   insights
 } from "./model/coach.js";
+export {
+  ASSESSMENT_UNITS,
+  assessmentKey,
+  asymmetry,
+  assessmentSeries,
+  cleanAssessment
+} from "./model/assessments.js";
 export {
   analyzeSplit,
   applySplitEdit

@@ -23,6 +23,7 @@ import { WorkoutPage } from "@/pages/workout";
 import { History, WorkoutDetail } from "@/pages/history";
 import { ExerciseDetail, Progress } from "@/pages/progress";
 import { BodyweightPage } from "@/pages/bodyweight";
+import { AssessmentsPage } from "@/pages/assessments";
 import { NutritionPage } from "@/pages/nutrition";
 import { CoachPage } from "@/pages/coach";
 import { DayEditor, Split } from "@/pages/split";
@@ -33,7 +34,7 @@ import { FriendPage } from "@/pages/friend";
 const TABS = [
   { page: "today", label: "Today", icon: Dumbbell, match: ["today", "nutrition"] },
   { page: "history", label: "History", icon: CalendarDays, match: ["history"] },
-  { page: "progress", label: "Progress", icon: TrendingUp, match: ["progress", "exercise", "bodyweight"] },
+  { page: "progress", label: "Progress", icon: TrendingUp, match: ["progress", "exercise", "bodyweight", "assessments"] },
   { page: "split", label: "Split", icon: ListOrdered, match: ["split"] },
   { page: "coach", label: "Coach", icon: GraduationCap, match: ["coach"] },
   { page: "profile", label: "Profile", icon: UserRound, match: ["profile", "settings", "friend"] }
@@ -45,6 +46,7 @@ function pageFor(page: string, id: string | null): ReactNode {
   if (page === "progress") return <Progress />;
   if (page === "exercise" && id) return <ExerciseDetail id={id} />;
   if (page === "bodyweight") return <BodyweightPage />;
+  if (page === "assessments") return <AssessmentsPage />;
   if (page === "nutrition") return <NutritionPage />;
   if (page === "coach") return <CoachPage />;
   if (page === "split") return id ? <DayEditor id={id} /> : <Split />;
@@ -62,7 +64,7 @@ const SIDE = [
     items: [
       { page: "today", label: "Today", icon: Dumbbell, match: ["today"] },
       { page: "history", label: "History", icon: CalendarDays, match: ["history"] },
-      { page: "progress", label: "Progress", icon: TrendingUp, match: ["progress", "exercise"] },
+      { page: "progress", label: "Progress", icon: TrendingUp, match: ["progress", "exercise", "assessments"] },
       { page: "split", label: "Split", icon: ListOrdered, match: ["split"] }
     ]
   },

@@ -358,7 +358,7 @@ test("ChatGPT logs meals that the phone then pulls, and retries don't double up"
   assert.equal(init.serverInfo.name, "lift");
   assert.equal(init.protocolVersion, "2025-06-18");
   const names = (await rpc(app, token, "tools/list")).body.result.tools.map((t) => t.name);
-  assert.deepEqual(names, ["log_meal", "update_meal", "delete_meal", "get_day", "get_coaching_context", "get_splits", "get_exercises", "create_exercise", "create_split", "update_split", "save_routine", "get_current_training_day", "get_training_history"]);
+  assert.deepEqual(names, ["log_meal", "update_meal", "delete_meal", "get_day", "get_coaching_context", "get_splits", "get_exercises", "create_exercise", "create_split", "update_split", "save_routine", "get_current_training_day", "get_training_history", "get_assessments", "create_assessment", "update_assessment"]);
 
   // 02:00 UTC on Oct 21 is the evening of Oct 20 in Chicago.
   const args = { name: "Burrito bowl", calories: 850, protein: 55, carbs: 90, fat: 25, items: [{ name: "Rice", amount: "1 cup" }], eaten_at: "2026-10-21T02:00:00Z", ref: "chat-1" };
@@ -438,7 +438,8 @@ test("the weekly review asks Claude with fallbacks on and saves a synced record"
   const lift = (i) => ({ id: `w${i}`, kind: "workout", updatedAt: 1, startedAt: Date.now() - (i + 1) * 86_400_000, finishedAt: Date.now() - i * 86_400_000, entries: [{ id: `e${i}`, exerciseId: "b_bench-press", sets: [{ id: `s${i}`, weight: 100, reps: 5, type: "working", done: true }] }] });
   await request(app, { method: "POST", path: "/api/sync", cookie: signedIn, body: { since: 0, changes: [meal, lift(0), lift(1)] } });
   assert.match((await request(app, { method: "POST", path: "/api/coach/review", cookie: signedIn, body: { consent: true } })).body.error, /\(2 so far\)/);
-  await request(app, { method: "POST", path: "/api/sync", cookie: signedIn, body: { since: 0, changes: [lift(2)] } });
+  const assessment = { id: "as1", kind: "assessment", updatedAt: 1, name: "Knee-to-wall", date: "2026-10-20", unit: "cm", left: 9, right: 11, notes: "private-note-example" };
+  await request(app, { method: "POST", path: "/api/sync", cookie: signedIn, body: { since: 0, changes: [lift(2), assessment] } });
 
   await store.putUser({ email: "friend@example.com", vip: false, createdAt: 1 });
   const friend = sessionFor("friend@example.com");
@@ -448,6 +449,9 @@ test("the weekly review asks Claude with fallbacks on and saves a synced record"
 
   const response = await request(app, { method: "POST", path: "/api/coach/review", cookie: signedIn, body: { consent: true } });
   assert.equal(response.status, 200);
+  const sent = JSON.stringify(calls[0].messages);
+  assert.ok(sent.includes("\\\"program\\\""), "the review sees the program's training numbers");
+  assert.ok(!sent.includes("Knee-to-wall") && !sent.includes("private-note-example"), "but not assessments, which its consent doesn't cover");
   assert.equal(response.body.review.kind, "coachReview");
   assert.match(response.body.review.text, /^Solid week/);
   assert.equal(calls[0].model, "claude-opus-5-5");
@@ -1167,6 +1171,43 @@ test("connector review fixes: no overwriting by id, partial routine updates, old
   assert.match(refused.content[0].text, /add it again/);
   const olderCreate = await callTool(app, older, "create_split", { name: "x", days: [{ name: "d" }], routines: [{ ref: "r", name: "r" }] });
   assert.equal(olderCreate.isError, true);
+});
+
+test("assistants record, read and correct assessments, with the new approval only", async () => {
+  const app = createApp({ store: new MemoryStore(), env: { ...env, ADMIN_EMAILS: "zach@example.com,other@example.com" } });
+  const token = (await connectAt(app, CLAUDE)).tokens.access_token;
+  const args = { name: "Knee-to-wall", date: "2026-11-01", unit: "cm", left: 9, right: 11, ref: "ktw-1", notes: "Shoes off" };
+  const made = await callTool(app, token, "create_assessment", args);
+  assert.equal(made.isError, false, made.content?.[0]?.text);
+  const again = await callTool(app, token, "create_assessment", args);
+  assert.equal(again.structuredContent.already_existed, true, "a retry doesn't record it twice");
+  await callTool(app, token, "create_assessment", { ...args, ref: "ktw-2", date: "2026-12-01", left: 10.5, right: 11 });
+  await callTool(app, token, "create_assessment", { name: "Ankle stiffness", unit: "score", value: 4, ref: "stiff-1" });
+  const read = (await callTool(app, token, "get_assessments", { name: "knee-to-wall" })).structuredContent;
+  assert.equal(read.assessments.length, 1);
+  const knee = read.assessments[0];
+  assert.deepEqual(knee.measurements.map((m) => [m.date, m.difference, m.percent_of_larger_side]), [["2026-11-01", 2, 18.2], ["2026-12-01", 0.5, 4.5]]);
+  assert.deepEqual([knee.since_previous.left, knee.since_previous.right], [1.5, 0]);
+  const all = (await callTool(app, token, "get_assessments")).structuredContent.assessments;
+  assert.equal(all.find((a) => a.name === "Ankle stiffness").measurements[0].percent_of_larger_side, undefined);
+  // Corrections change only what's given; null clears.
+  const fixed = await callTool(app, token, "update_assessment", { id: made.structuredContent.assessment.id, right: 10, notes: null });
+  assert.deepEqual([fixed.structuredContent.assessment.left, fixed.structuredContent.assessment.right, fixed.structuredContent.assessment.notes], [9, 10, undefined]);
+  assert.match((await callTool(app, token, "create_assessment", { name: "x", ref: "x" })).content[0].text, /left and right, a single value/);
+  assert.match((await callTool(app, token, "create_assessment", { name: "x", value: 1, unit: "furlongs" })).content[0].text, /unit must be/);
+  // The phone gets them in the app's format.
+  const pulled = (await phoneSync(app)).body.records.filter((r) => r.kind === "assessment");
+  assert.equal(pulled.length, 3);
+  assert.equal(pulled.find((r) => r.name === "Ankle stiffness").value, 4);
+  // Other accounts and older connections can't see or change them.
+  const other = seal("access", { sub: "other@example.com", c: "x", v: "1", t: Date.now(), a: "claude", g: 2 }, SECRET, { ttl: 60_000 });
+  assert.deepEqual((await callTool(app, other, "get_assessments")).structuredContent.assessments, []);
+  assert.equal((await callTool(app, other, "update_assessment", { id: made.structuredContent.assessment.id, left: 1 })).isError, true);
+  const older = seal("access", { sub: "zach@example.com", c: "x", v: "1", t: Date.now(), a: "claude" }, SECRET, { ttl: 60_000 });
+  assert.equal((await callTool(app, older, "get_assessments")).isError, true);
+  const summary = (await callTool(app, older, "get_coaching_context")).structuredContent;
+  assert.equal(summary.program, undefined, "the program block and its assessments need the new approval");
+  assert.ok((await callTool(app, token, "get_coaching_context")).structuredContent.program.assessments.some((a) => a.name === "Knee-to-wall"));
 });
 
 test("sync accepts split records, tombstones included", () => {
