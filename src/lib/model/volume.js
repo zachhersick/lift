@@ -1,7 +1,7 @@
 // Muscles and training volume: weekly sets per muscle group (secondary
 // muscles count half), daily volume, streaks, rings and the bodyweight average.
 
-import { byNewest, dateKey, finished, fromDateKey, orderedDays, setSeconds, startOfWeek, trackOf, workingSets, workoutSetCount, workoutVolume } from "./core.js";
+import { byNewest, countsForVolume, dateKey, entrySetCount, finished, fromDateKey, orderedDays, setSeconds, startOfWeek, trackOf, workingSets, workoutSetCount, workoutVolume } from "./core.js";
 import { countsForStrength, MAIN_SESSION, strengthItems } from "./program.js";
 
 // ---------- weekly volume, consistency, bodyweight ----------
@@ -16,8 +16,9 @@ export function muscleSets(workouts, exerciseIndex, from = 0, { indirect = false
     for (const entry of workout.entries || []) {
       const exercise = exerciseIndex.get(entry.exerciseId);
       const muscle = groupOf(exercise) || "other";
-      if (muscle === "cardio" || trackOf(exercise) === "cardio") continue;
-      const sets = workingSets(entry).length;
+      // Corrective, mobility and other non-strength work doesn't add volume.
+      if (muscle === "cardio" || trackOf(exercise) === "cardio" || (exercise && !countsForVolume(exercise))) continue;
+      const sets = entrySetCount(entry);
       if (!sets) continue;
       counts.set(muscle, (counts.get(muscle) || 0) + sets);
       if (indirect) for (const other of secondaryGroups(exercise)) counts.set(other, (counts.get(other) || 0) + sets / 2);
@@ -85,14 +86,17 @@ export function defaultWeeklyGoal(splitDays) {
   return Math.max(1, Math.round((training / days.length) * 7));
 }
 
-// Workouts, working sets and volume for sessions in [from, to).
+// Workouts, working sets and volume for sessions in [from, to). The count is
+// strength sessions; a home corrective routine beside the gym session doesn't
+// make it two workouts. Cardio minutes come from every session.
 export function weekSummary(workouts, from, to = Infinity, exerciseIndex = null) {
-  const list = finished(workouts).filter((w) => !w.rest && w.startedAt >= from && w.startedAt < to);
+  const all = finished(workouts).filter((w) => !w.rest && w.startedAt >= from && w.startedAt < to);
+  const list = all.filter((w) => countsForStrength(w.category));
   return {
     count: list.length,
     sets: list.reduce((sum, w) => sum + workoutSetCount(w), 0),
     volume: list.reduce((sum, w) => sum + workoutVolume(w), 0),
-    cardioMinutes: list.reduce((sum, w) => sum + cardioSeconds(w, exerciseIndex), 0) / 60
+    cardioMinutes: all.reduce((sum, w) => sum + cardioSeconds(w, exerciseIndex), 0) / 60
   };
 }
 
@@ -190,7 +194,7 @@ export function splitWeeklySets(splitDays, exerciseIndex, routines = []) {
   for (const day of days) {
     for (const item of strengthItems(day, routines)) {
       const exercise = exerciseIndex?.get(item.exerciseId);
-      if (!exercise || exercise.muscle === "cardio" || trackOf(exercise) === "cardio") continue;
+      if (!exercise || exercise.muscle === "cardio" || trackOf(exercise) === "cardio" || !countsForVolume(exercise)) continue;
       const sets = Math.max(1, Number(item.targetSets) || 3) * scale;
       const muscle = groupOf(exercise);
       out.set(muscle, (out.get(muscle) || 0) + sets);

@@ -326,6 +326,20 @@ below for whatever area you touch.
   (`inferredSecondary`); an empty array means none. Add muscles to `MUSCLES`/
   `MUSCLE_GROUPS` in `exercises.js` and `MUSCLE_GROUP` together. Built-in names
   are fixed; edits to a built-in are a resettable override.
+- Exercises carry a `track` (`TRACKS`: strength, cardio, timed, distance in
+  meters with an optional load, check for done-or-not), a `category`
+  (`EXERCISE_CATEGORIES`; missing means strength, or cardio for cardio
+  tracks) and `sides` (`SIDES`; missing means bilateral). Only
+  `countsForVolume` exercises (strength category, strength or timed track)
+  add muscle volume, and only strength-category, strength-track lifts get
+  e1RM trends, PRs on the profile and lift progress. Workouts whose session
+  category isn't strength or custom don't count as sessions for badges, the
+  profile, weekly counts or the AI review minimum (cardio minutes still
+  count). Unilateral exercises log one set row per side (`side: "L"|"R"`,
+  built by `sideRows`); a left and right pair counts as one set
+  (`entrySetCount`), and placeholders and hints come from the same side.
+  Nothing is ever added to a side unless the prescription says so (`side`,
+  `perSide`). Sets may also carry `rir`, `discomfort` (0–10) and `note`.
 - Plate math (`plateBreakdown`, `roundLoadable`, `warmupSets`) covers `barbell`
   and `plate loaded` equipment; `barFor()` gives plate-loaded exercises no bar.
   Check these helpers when adding to `EQUIPMENT`.

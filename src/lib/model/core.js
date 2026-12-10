@@ -57,25 +57,58 @@ export function exerciseInUse(workouts, exerciseId) {
 }
 export const workingSets = (entry) => (entry?.sets || []).filter(isWorking);
 
+// Sets as they count for volume: a left and a right set of a unilateral
+// exercise are one set, so the side with more counts (plus any without a side).
+export function entrySetCount(entry) {
+  const sets = workingSets(entry);
+  if (!sets.some((set) => set.side)) return sets.length;
+  const of = (side) => sets.filter((set) => set.side === side).length;
+  return Math.max(of("L"), of("R")) + sets.filter((set) => !set.side).length;
+}
+
+// One side's sets of an entry, for per-side history and progression.
+export const entrySide = (entry, side) => (entry ? { ...entry, sets: (entry.sets || []).filter((set) => set.side === side) } : entry);
+
 // ---------- tracking types ----------
 
-// How an exercise is logged. Strength is weight × reps; cardio is incline,
-// speed and time; timed (plyo, planks) is time with optional reps.
-export const TRACKS = ["strength", "cardio", "timed"];
-export const FIELDS = { strength: ["weight", "reps"], cardio: ["incline", "speed", "seconds"], timed: ["seconds", "reps"] };
+// How an exercise is logged. Strength is weight × reps (bodyweight reps with
+// no weight); cardio is incline, speed and time; timed is time with optional
+// reps (holds, isometrics, balance, timed reps); distance is distance or time
+// in meters, with an optional load (carries, sled pushes, walks); check is done or not, for
+// mobility drills with nothing to count.
+export const TRACKS = ["strength", "cardio", "timed", "distance", "check"];
+export const FIELDS = { strength: ["weight", "reps"], cardio: ["incline", "speed", "seconds"], timed: ["seconds", "reps"], distance: ["weight", "meters", "seconds"], check: [] };
 export const trackOf = (exercise) => (TRACKS.includes(exercise?.track) ? exercise.track : "strength");
 
+// What an exercise is for. Only strength work counts toward muscle volume,
+// strength trends and estimated 1RMs; corrective, mobility, warm-up, balance,
+// athletic, recovery and cardio work is tracked on its own terms.
+export const EXERCISE_CATEGORIES = ["strength", "corrective", "mobility", "warmup", "balance", "athletic", "recovery", "cardio"];
+export const exerciseCategory = (exercise) => (EXERCISE_CATEGORIES.includes(exercise?.category) ? exercise.category : trackOf(exercise) === "cardio" ? "cardio" : "strength");
+export const countsForVolume = (exercise) => Boolean(exercise) && exerciseCategory(exercise) === "strength" && ["strength", "timed"].includes(trackOf(exercise)) && exercise.muscle !== "cardio";
+
+// How an exercise's sides are logged: both at once (bilateral), or each side
+// on its own set row, alternating left and right, one side's sets then the
+// other's (sequential), or independent, each side with its own progression.
+export const SIDES = ["bilateral", "alternating", "sequential", "independent"];
+export const sidesOf = (exercise) => (SIDES.includes(exercise?.sides) ? exercise.sides : "bilateral");
+export const isUnilateral = (exercise) => sidesOf(exercise) !== "bilateral";
+
 // A set counts once its required fields are in: reps for strength (weight
-// may be 0 for bodyweight), time for cardio and timed.
+// may be 0 for bodyweight), time for cardio and timed, distance or time for
+// distance; a check set is complete when ticked.
 export function isComplete(set, track = "strength") {
   if (track === "strength") return (Number(set?.reps) || 0) > 0 && set?.weight != null;
+  if (track === "check") return true;
+  if (track === "distance") return (Number(set?.meters) || 0) > 0 || (Number(set?.seconds) || 0) > 0;
   return (Number(set?.seconds) || 0) > 0;
 }
 
 export const setSeconds = (set) => Number(set?.seconds) || 0;
 
-// Distance from speed (per hour) and time, in miles or km.
-export const setDistance = (set) => ((Number(set?.speed) || 0) * setSeconds(set)) / 3600;
+// Distance: meters logged on a distance set, otherwise from speed (per hour)
+// and time, in miles or km. Each exercise uses one or the other.
+export const setDistance = (set) => (set?.meters != null ? Number(set.meters) || 0 : ((Number(set?.speed) || 0) * setSeconds(set)) / 3600);
 
 export function e1rm(weight, reps) {
   const w = Number(weight) || 0;
@@ -95,7 +128,7 @@ export function workoutVolume(workout) {
 }
 
 export function workoutSetCount(workout) {
-  return (workout?.entries || []).reduce((sum, entry) => sum + workingSets(entry).length, 0);
+  return (workout?.entries || []).reduce((sum, entry) => sum + entrySetCount(entry), 0);
 }
 
 // The most recent finished workout (other than `excludeId`) where this
@@ -141,6 +174,8 @@ export function exerciseHistory(workouts, exerciseId, { excludeId = null, before
         seconds: sets.reduce((sum, set) => sum + setSeconds(set), 0),
         longest: Math.max(...sets.map(setSeconds)),
         distance: sets.reduce((sum, set) => sum + setDistance(set), 0),
+        farthest: Math.max(...sets.map(setDistance)),
+        topLoad: Math.max(...sets.map((set) => Number(set.weight) || 0)),
         topSpeed: Math.max(...sets.map((set) => Number(set.speed) || 0)),
         maxIncline: Math.max(...sets.map((set) => Number(set.incline) || 0)),
         maxReps: Math.max(...sets.map((set) => Number(set.reps) || 0))
@@ -155,12 +190,13 @@ export function exerciseHistory(workouts, exerciseId, { excludeId = null, before
 }
 
 export function personalRecords(history) {
-  const records = { weight: null, e1rm: null, volume: null, reps: null, repsAtWeight: new Map(), longest: null, session: null, distance: null, speed: null, incline: null };
+  const records = { weight: null, e1rm: null, volume: null, reps: null, repsAtWeight: new Map(), longest: null, session: null, distance: null, farthest: null, speed: null, incline: null };
   for (const point of history) {
-    if (point.seconds > 0) {
-      if (!records.longest || point.longest > records.longest.seconds) records.longest = { seconds: point.longest, date: point.date };
-      if (!records.session || point.seconds > records.session.seconds) records.session = { seconds: point.seconds, date: point.date };
-      if (point.distance > 0 && (!records.distance || point.distance > records.distance.value)) records.distance = { value: point.distance, date: point.date };
+    if (point.distance > 0 && (!records.distance || point.distance > records.distance.value)) records.distance = { value: point.distance, date: point.date };
+    if (point.farthest > 0 && (!records.farthest || point.farthest > records.farthest.value)) records.farthest = { value: point.farthest, date: point.date };
+    if (point.seconds > 0 || point.distance > 0) {
+      if (point.seconds > 0 && (!records.longest || point.longest > records.longest.seconds)) records.longest = { seconds: point.longest, date: point.date };
+      if (point.seconds > 0 && (!records.session || point.seconds > records.session.seconds)) records.session = { seconds: point.seconds, date: point.date };
       if (point.topSpeed > 0 && (!records.speed || point.topSpeed > records.speed.value)) records.speed = { value: point.topSpeed, date: point.date };
       if (point.maxIncline > 0 && (!records.incline || point.maxIncline > records.incline.value)) records.incline = { value: point.maxIncline, date: point.date };
       if (point.maxReps > 0 && (!records.reps || point.maxReps > records.reps.reps)) records.reps = { weight: 0, reps: point.maxReps, date: point.date };
@@ -184,6 +220,12 @@ export function personalRecords(history) {
 // first time you do an exercise there's nothing to beat, so no PR yet.
 export function isPersonalRecord(set, priorRecords, track = "strength") {
   if (!isWorking(set)) return false;
+  if (track === "check") return false;
+  if (track === "distance") {
+    // One set against the farthest single set, not a whole session's total.
+    if (setDistance(set) > 0) return Boolean(priorRecords?.farthest) && setDistance(set) > priorRecords.farthest.value;
+    return Boolean(priorRecords?.longest) && setSeconds(set) > priorRecords.longest.seconds;
+  }
   if (track !== "strength") {
     if (!priorRecords?.longest) return false;
     if (setSeconds(set) > priorRecords.longest.seconds) return true;
@@ -215,6 +257,13 @@ export function suggestion(previous, target = {}, step = 5, track = "strength", 
     const parts = [top.incline != null ? `${fmt(Number(top.incline))}%` : "", top.speed != null ? `${fmt(Number(top.speed))} ${speedUnit}` : ""].filter(Boolean).join(" · ");
     return { kind: "cardio", seconds: setSeconds(top), text: `Last time ${clockText(setSeconds(top))}${parts ? ` at ${parts}` : ""}. Try +1% or +2 min` };
   }
+  if (track === "check") return null;
+  if (track === "distance") {
+    const far = Math.max(...sets.map(setDistance));
+    const longest = Math.max(...sets.map(setSeconds));
+    const load = Math.max(...sets.map((set) => Number(set.weight) || 0));
+    return { kind: "distance", seconds: longest, text: `Last time ${far ? `${fmt(far)} m` : clockText(longest)}${load ? ` with ${fmt(load)}` : ""}` };
+  }
   if (track === "timed") {
     const longest = Math.max(...sets.map(setSeconds));
     return { kind: "timed", seconds: longest, text: `Beat ${clockText(longest)}` };
@@ -235,25 +284,46 @@ export function suggestion(previous, target = {}, step = 5, track = "strength", 
 // What a set row shows greyed out before you type: the matching set from last
 // time, or the suggested weight when it's time to go up. `entry` is the
 // current exercise, so the 2nd working set lines up with last time's 2nd.
+// A unilateral set lines up with last time's set of the same side. With the
+// prescription's matchLoad or matchReps, the second side of a pair is offered
+// what you just did on the first.
 export function placeholderFor(entry, setIndex, previous, hint) {
   const set = entry.sets[setIndex];
   const type = set.type || "working";
-  const typeIndex = entry.sets.slice(0, setIndex).filter((item) => (item.type || "working") === type).length;
+  const side = set.side || null;
+  const like = (item) => (item.type || "working") === type && (item.side || null) === side;
+  const typeIndex = entry.sets.slice(0, setIndex).filter(like).length;
   const done = previous?.sets?.filter((item) => item.done) || [];
-  const sameType = done.filter((item) => (item.type || "working") === type);
-  const prev = sameType[Math.min(typeIndex, sameType.length - 1)] || (type === "warmup" ? null : done[Math.min(setIndex, done.length - 1)]) || null;
-  if (hint?.kind === "up" && type !== "warmup") return { weight: hint.weight, reps: hint.reps, incline: null, speed: null, seconds: null, prev };
-  const value = (field) => (prev && prev[field] != null ? Number(prev[field]) : null);
-  // Strength rows always had both numbers; a missing weight meant bodyweight.
-  const strength = prev && prev.seconds == null;
-  return {
-    weight: strength ? Number(prev.weight) || 0 : value("weight"),
-    reps: strength ? Number(prev.reps) || 0 : value("reps"),
-    incline: value("incline"),
-    speed: value("speed"),
-    seconds: value("seconds"),
-    prev
-  };
+  // Last time without sides (the exercise just became unilateral): both sides
+  // line up with last time's sets of that type.
+  const sidedBefore = done.some((item) => item.side);
+  const sameType = side && !sidedBefore ? done.filter((item) => (item.type || "working") === type) : done.filter(like);
+  const prev = sameType[Math.min(typeIndex, sameType.length - 1)] || (type === "warmup" || side ? null : done[Math.min(setIndex, done.length - 1)]) || null;
+  const out = (() => {
+    if (hint?.kind === "up" && type !== "warmup") return { weight: hint.weight, reps: hint.reps, incline: null, speed: null, seconds: null, meters: null, prev };
+    const value = (field) => (prev && prev[field] != null ? Number(prev[field]) : null);
+    // Strength rows always had both numbers; a missing weight meant bodyweight.
+    const strength = prev && prev.seconds == null && prev.meters == null;
+    return {
+      weight: strength ? Number(prev.weight) || 0 : value("weight"),
+      reps: strength ? Number(prev.reps) || 0 : value("reps"),
+      incline: value("incline"),
+      speed: value("speed"),
+      seconds: value("seconds"),
+      meters: value("meters"),
+      prev
+    };
+  })();
+  const target = entry.target || {};
+  if (side && (target.matchLoad || target.matchReps)) {
+    const other = side === "L" ? "R" : "L";
+    const partner = entry.sets.slice(0, setIndex).filter((item) => (item.type || "working") === type && item.side === other)[typeIndex];
+    if (partner) {
+      if (target.matchLoad && partner.weight != null) out.weight = Number(partner.weight);
+      if (target.matchReps) for (const field of ["reps", "seconds"]) if (partner[field] != null) out[field] = Number(partner[field]);
+    }
+  }
+  return out;
 }
 
 const clockText = (seconds) => {
@@ -286,9 +356,37 @@ export const newSet = (type = "working") => ({ id: uid("s"), weight: null, reps:
 // prescribes beyond sets, reps and rest (instructions, time targets…) is copied
 // into `target`, so the workout keeps the plan it was done to after the split
 // changes.
-export function newEntry(exerciseId, target = {}, defaultRest = 120) {
+// The side of each set row for a unilateral exercise (or a one-sided
+// prescription), or null when sets aren't split by side. Pairs alternate,
+// starting with `startSide`; sequential exercises do one side's sets first.
+// `perSide` can give each side its own set count. Nothing is added to a side
+// that the prescription doesn't ask for.
+export function sideRows(exercise, target = {}, count = 3) {
+  const only = target?.side === "left" ? "L" : target?.side === "right" ? "R" : null;
+  if (!only && !isUnilateral(exercise)) return null;
+  const first = target?.startSide === "right" ? "R" : "L";
+  const second = first === "L" ? "R" : "L";
+  const setsFor = (side) => {
+    const own = side === "L" ? target?.perSide?.left : target?.perSide?.right;
+    const n = Number(own?.targetSets);
+    return Number.isFinite(n) && n >= 0 ? Math.min(12, Math.round(n)) : count;
+  };
+  if (only) return Array(setsFor(only)).fill(only);
+  const a = setsFor(first);
+  const b = setsFor(second);
+  if (sidesOf(exercise) === "sequential") return [...Array(a).fill(first), ...Array(b).fill(second)];
+  const rows = [];
+  for (let i = 0; i < Math.max(a, b); i += 1) {
+    if (i < a) rows.push(first);
+    if (i < b) rows.push(second);
+  }
+  return rows;
+}
+
+export function newEntry(exerciseId, target = {}, defaultRest = 120, exercise = null) {
   const count = Math.max(1, Number(target.targetSets) || 3);
   const { exerciseId: _id, targetSets, repMin, repMax, restSec, supersetId, ...extra } = target || {};
+  const sides = sideRows(exercise, target, count);
   return {
     id: uid("e"),
     exerciseId,
@@ -298,14 +396,14 @@ export function newEntry(exerciseId, target = {}, defaultRest = 120) {
     supersetId: supersetId ?? null,
     notes: "",
     ...(Object.keys(extra).length ? { target: structuredClone(extra) } : {}),
-    sets: Array.from({ length: count }, () => newSet())
+    sets: sides ? sides.map((side) => ({ ...newSet(), side })) : Array.from({ length: count }, () => newSet())
   };
 }
 
 // A new workout from a split day (its main exercise list) or, with `session`,
 // one of its sessions: one empty row per target set. `extra` adds the session
 // and occurrence it belongs to.
-export function workoutFromDay(day, { now = Date.now(), defaultRest = 120, exercises = day?.exercises, name = day?.name, extra = {} } = {}) {
+export function workoutFromDay(day, { now = Date.now(), defaultRest = 120, exercises = day?.exercises, name = day?.name, extra = {}, exerciseIndex = null } = {}) {
   return {
     id: uid("w"),
     kind: "workout",
@@ -315,7 +413,7 @@ export function workoutFromDay(day, { now = Date.now(), defaultRest = 120, exerc
     finishedAt: null,
     notes: "",
     ...extra,
-    entries: (exercises || []).map((item) => newEntry(item.exerciseId, item, defaultRest))
+    entries: (exercises || []).map((item) => newEntry(item.exerciseId, item, defaultRest, exerciseIndex?.get(item.exerciseId) || null))
   };
 }
 

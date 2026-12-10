@@ -3,7 +3,8 @@
 // bodyweight values, meals or notes to profileSummary().
 
 import { REVIEW_MIN_LIFTS } from "./coach.js";
-import { byNewest, byOldest, dateKey, e1rm, exerciseHistory, finished, live, personalRecords, setSeconds, startOfWeek, topSetOf, trackOf, workingSets, workoutVolume } from "./core.js";
+import { byNewest, byOldest, dateKey, e1rm, exerciseCategory, exerciseHistory, finished, live, personalRecords, setSeconds, startOfWeek, topSetOf, trackOf, workingSets, workoutVolume } from "./core.js";
+import { countsForStrength } from "./program.js";
 import { DAY_MS } from "./nutrition.js";
 import { weekStreak } from "./volume.js";
 
@@ -80,7 +81,9 @@ export function badges(workouts, { bodyweights = [], unit = "lb", timeZone, vip 
   const earned = new Map();
   let lastWeek = null;
   let run = 0;
-  for (const workout of finished(workouts).filter((w) => !w.rest).sort(byOldest)) {
+  // Strength sessions only: a home corrective routine or a bike ride beside
+  // the gym session doesn't earn a second session.
+  for (const workout of finished(workouts).filter((w) => !w.rest && countsForStrength(w.category)).sort(byOldest)) {
     const lb = (weight) => convertWeight(Number(weight) || 0, unit, "lb");
     add("sessions", 1);
     const week = startOfWeek(workout.startedAt);
@@ -130,13 +133,13 @@ export const liftKey = (exercise) => (String(exercise?.id || "").startsWith("b_"
 // are in `unit`. The server filters it with shareFilter.
 export function profileSummary({ workouts = [], exerciseIndex = new Map(), bodyweights = [], settings = {}, vip = false, now = Date.now() } = {}) {
   const unit = unitOf(settings);
-  const sessions = finished(workouts).filter((w) => !w.rest && w.startedAt <= now);
+  const sessions = finished(workouts).filter((w) => !w.rest && countsForStrength(w.category) && w.startedAt <= now);
   const all = badges(sessions, { bodyweights, unit, timeZone: settings.timeZone, vip, now });
   const lifts = new Map();
   for (const workout of sessions) {
     for (const entry of workout.entries || []) {
       const exercise = exerciseIndex.get(entry.exerciseId);
-      if (!exercise || trackOf(exercise) !== "strength") continue;
+      if (!exercise || trackOf(exercise) !== "strength" || exerciseCategory(exercise) !== "strength") continue;
       const sets = workingSets(entry).filter((set) => (Number(set.weight) || 0) > 0 && (Number(set.reps) || 0) > 0);
       if (!sets.length) continue;
       const key = liftKey(exercise);

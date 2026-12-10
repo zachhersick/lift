@@ -7,7 +7,7 @@ import { motion } from "motion/react";
 import { useEffect, useMemo, useState } from "react";
 import { fuzzyMatch } from "@/components/kokonutui/action-search-bar";
 import { BUILT_IN, EQUIPMENT, MUSCLE_GROUPS, MUSCLES } from "@/lib/exercises.js";
-import { byNewest, exerciseInUse, indirectMuscles, inferredSecondary, muscleGroup, uid } from "@/lib/model.js";
+import { byNewest, EXERCISE_CATEGORIES, exerciseCategory, exerciseInUse, indirectMuscles, inferredSecondary, muscleGroup, SIDES, sidesOf, TRACKS, uid } from "@/lib/model.js";
 import { exerciseIndex, exercises, resetExercise, save, saveExercise, sessions, workouts } from "@/lib/store.js";
 import { ask } from "@/lib/dialogs";
 import { notify } from "@/lib/notify";
@@ -18,7 +18,10 @@ import { Card, Chip, Row, Section, Sheet, SheetAction } from "./kit";
 type Exercise = { id: string; name: string; muscle?: string; equipment?: string; builtIn?: boolean; track?: string };
 
 const TRACK_LABEL: Record<string, string> = { cardio: "Cardio", timed: "Timed" };
-const TRACK_HELP: Record<string, string> = { strength: "Weight and reps", cardio: "Incline, speed and time", timed: "Time, with optional reps" };
+const TRACK_HELP: Record<string, string> = { strength: "Weight and reps; leave the weight at 0 for bodyweight", cardio: "Incline, speed and time", timed: "Time, with optional reps: holds, isometrics, balance", distance: "Meters or time, with an optional load: carries, sled pushes", check: "Done or not: mobility drills with nothing to count" };
+const TRACK_NAME: Record<string, string> = { strength: "Strength", cardio: "Cardio", timed: "Timed", distance: "Distance", check: "Check off" };
+const CATEGORY_NAME: Record<string, string> = { strength: "Strength", corrective: "Corrective", mobility: "Mobility", warmup: "Warm-up", balance: "Balance", athletic: "Athletic", recovery: "Recovery", cardio: "Cardio" };
+const SIDES_NAME: Record<string, string> = { bilateral: "Both sides together", alternating: "One side at a time, alternating", sequential: "All sets on one side, then the other", independent: "Each side on its own, progressing separately" };
 
 function Highlight({ text, matches }: { text: string; matches: number[] }) {
   if (!matches.length) return <>{text}</>;
@@ -175,7 +178,10 @@ export function ExercisePicker({ open, onClose, onPick, title = "Add Exercise", 
   );
 }
 
-type Fields = { name: string; muscle: string; equipment: string; track: string; secondary: string[] };
+type Fields = { name: string; muscle: string; equipment: string; track: string; secondary: string[]; category: string; sides: string; instructions: string };
+const EXTRA = { category: "strength", sides: "bilateral", instructions: "" };
+// The extra fields of an exercise record, with their defaults.
+const extrasOf = (exercise: any) => ({ category: exerciseCategory(exercise), sides: sidesOf(exercise), instructions: exercise?.instructions || "" });
 
 // Muscles that can be secondary: anything but the primary one, cardio and
 // full body.
@@ -224,12 +230,41 @@ function ExerciseFields({ value, onChange, trackLocked, autoFocus, nameLocked }:
       ) : null}
       <Section footer={trackLocked ? `Fixed once sets are logged: your past sets were recorded as ${trackLocked.toLowerCase()}. Make a new exercise to log it another way.` : TRACK_HELP[value.track]} title="Logged as">
         <div className="flex flex-wrap gap-2">
-          {["strength", "cardio", "timed"].map((t) => (
-            <Chip className={trackLocked && value.track !== t ? "pointer-events-none opacity-40" : undefined} key={t} on={value.track === t} onClick={() => !trackLocked && set({ track: t })}>
-              {capitalize(t)}
+          {TRACKS.map((t: string) => (
+            <Chip
+              className={trackLocked && value.track !== t ? "pointer-events-none opacity-40" : undefined}
+              key={t}
+              on={value.track === t}
+              // Strength and cardio follow the track unless another kind was picked.
+              onClick={() => !trackLocked && set({ track: t, ...(["strength", "cardio"].includes(value.category) ? { category: t === "cardio" ? "cardio" : "strength" } : {}) })}
+            >
+              {TRACK_NAME[t]}
             </Chip>
           ))}
         </div>
+      </Section>
+      <Section footer="Only strength exercises count toward weekly sets per muscle, strength trends and estimated 1RMs. Corrective, mobility and the rest are tracked on their own." title="Kind">
+        <div className="flex flex-wrap gap-2">
+          {EXERCISE_CATEGORIES.map((c: string) => (
+            <Chip key={c} on={value.category === c} onClick={() => set({ category: c })}>
+              {CATEGORY_NAME[c]}
+            </Chip>
+          ))}
+        </div>
+      </Section>
+      <Section footer={value.sides === "bilateral" ? "Log one row per set." : "Each set has a left and a right row, so you can compare sides without making Left and Right copies."} title="Sides">
+        <Card className="divide-y divide-border">
+          {SIDES.map((option: string) => (
+            <Row key={option} onClick={() => set({ sides: option })} title={SIDES_NAME[option]}>
+              {value.sides === option ? <span className="text-[15px] text-primary">✓</span> : null}
+            </Row>
+          ))}
+        </Card>
+      </Section>
+      <Section title="How to do it">
+        <Card>
+          <textarea aria-label="Instructions" className="min-h-20 w-full resize-none bg-transparent px-4 py-3 text-[15px] outline-none" maxLength={1000} onChange={(e) => set({ instructions: e.currentTarget.value })} placeholder="Cues shown during the workout" value={value.instructions} />
+        </Card>
       </Section>
       <Section title="Equipment">
         <div className="flex flex-wrap gap-2">
@@ -245,10 +280,10 @@ function ExerciseFields({ value, onChange, trackLocked, autoFocus, nameLocked }:
 }
 
 function CreateExercise({ open, draft, onBack, onClose, onSaved }: { open: boolean; draft: { name: string; muscle: string; equipment: string }; onBack: () => void; onClose: () => void; onSaved: (e: Exercise) => void }) {
-  const [fields, setFields] = useState<Fields>({ ...draft, track: draft.muscle === "cardio" ? "cardio" : "strength", secondary: [] });
+  const [fields, setFields] = useState<Fields>({ ...draft, ...EXTRA, track: draft.muscle === "cardio" ? "cardio" : "strength", category: draft.muscle === "cardio" ? "cardio" : "strength", secondary: [] });
   const submit = async () => {
     if (!fields.name.trim()) return;
-    onSaved(await save({ id: uid("x"), kind: "exercise", ...fields, name: fields.name.trim(), secondary: secondaryToSave(fields) }));
+    onSaved(await save({ id: uid("x"), kind: "exercise", ...fields, name: fields.name.trim(), instructions: fields.instructions.trim(), secondary: secondaryToSave(fields) }));
   };
   return (
     <Sheet left={<SheetAction onClick={onBack}>Back</SheetAction>} onClose={onClose} open={open} right={<SheetAction bold disabled={!fields.name.trim()} onClick={submit}>Add</SheetAction>} tall title="New Exercise">
@@ -264,17 +299,17 @@ export function EditExerciseSheet({ id, open, onClose }: { id: string; open: boo
   const index = useValue(exerciseIndex) as Map<string, any>;
   const list = useValue(workouts) as any[];
   const exercise = index.get(id);
-  const [fields, setFields] = useState<Fields>({ name: "", muscle: "chest", equipment: "barbell", track: "strength", secondary: [] });
+  const [fields, setFields] = useState<Fields>({ name: "", muscle: "chest", equipment: "barbell", track: "strength", secondary: [], ...EXTRA });
   useEffect(() => {
-    if (open && exercise) setFields({ name: exercise.name || "", muscle: exercise.muscle || "chest", equipment: exercise.equipment || "other", track: exercise.track || "strength", secondary: indirectMuscles(exercise) });
+    if (open && exercise) setFields({ name: exercise.name || "", muscle: exercise.muscle || "chest", equipment: exercise.equipment || "other", track: exercise.track || "strength", secondary: indirectMuscles(exercise), ...extrasOf(exercise) });
   }, [open]);
   if (!exercise) return null;
   const inUse = exerciseInUse(list, id);
   const original = exercise.builtIn ? BUILT_IN.find((e: any) => e.id === id) : null;
-  const changed = original && ((["name", "muscle", "equipment", "track"] as const).some((key) => (exercise[key] || "") !== (original[key] || "")) || !sameMuscles(indirectMuscles(exercise), inferredSecondary(original)));
+  const changed = original && ((["name", "muscle", "equipment", "track"] as const).some((key) => (exercise[key] || "") !== (original[key] || "")) || JSON.stringify(extrasOf(exercise)) !== JSON.stringify(extrasOf(original)) || !sameMuscles(indirectMuscles(exercise), inferredSecondary(original)));
   const submit = async () => {
     if (!fields.name.trim()) return;
-    await saveExercise(id, { ...fields, name: exercise.builtIn ? exercise.name : fields.name.trim(), track: inUse ? exercise.track || "strength" : fields.track, secondary: secondaryToSave({ ...fields, name: exercise.name }) });
+    await saveExercise(id, { ...fields, instructions: fields.instructions.trim(), name: exercise.builtIn ? exercise.name : fields.name.trim(), track: inUse ? exercise.track || "strength" : fields.track, secondary: secondaryToSave({ ...fields, name: exercise.name }) });
     notify(`${fields.name.trim()} updated`);
     onClose();
   };

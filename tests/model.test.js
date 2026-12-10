@@ -8,6 +8,7 @@ import {
 } from "../src/lib/model.js";
 import { BUILT_IN, slug, TEMPLATES } from "../src/lib/exercises.js";
 import { findCurrentSplit, fromAssistant, listSplits, MAIN_SPLIT, MAIN_SPLIT_NAME, splitIdOf } from "../src/lib/model.js";
+import { countsForVolume, entrySetCount, entrySide, exerciseCategory, liftProgress, newEntry, sideRows, TRACKS, workoutSetCount } from "../src/lib/model.js";
 import { copySessions, daySessions, MAIN_SESSION, newer, occurrenceId, occurrencePlan, programState, programSummary, storedSessions, strengthItems, workoutFromSession } from "../src/lib/model.js";
 
 const day = (id, position, extra = {}) => ({ id, kind: "splitDay", name: id, position, exercises: [], ...extra });
@@ -1411,4 +1412,115 @@ test("the program summary counts days, session kinds and time", () => {
   assert.equal(summary.correctiveSessions, 3);
   assert.equal(summary.minutes, 25 + 15 + 25);
   assert.equal(summary.minutesPerWeek, Math.round(25 * 7 / 3));
+});
+
+// ---------- unilateral, tracks and categories ----------
+
+const press = { id: "x_press", name: "Single-arm cable press", muscle: "chest", track: "strength", sides: "alternating" };
+const balance = { id: "x_bal", name: "Single-leg balance", muscle: "calves", track: "timed", sides: "independent", category: "balance" };
+
+test("unilateral exercises log each side on its own row, without Left/Right copies", () => {
+  assert.deepEqual(sideRows(press, {}, 3), ["L", "R", "L", "R", "L", "R"]);
+  assert.deepEqual(sideRows(press, { startSide: "right" }, 2), ["R", "L", "R", "L"]);
+  assert.deepEqual(sideRows({ ...press, sides: "sequential" }, {}, 2), ["L", "L", "R", "R"]);
+  assert.deepEqual(sideRows(press, { side: "left" }, 2), ["L", "L"], "a one-sided prescription");
+  assert.deepEqual(sideRows(press, { perSide: { left: { targetSets: 3 }, right: { targetSets: 2 } } }, 2), ["L", "R", "L", "R", "L"], "different counts per side, only as prescribed");
+  assert.equal(sideRows({ ...press, sides: "bilateral" }, {}, 3), null);
+  const entry = newEntry(press.id, { targetSets: 2, repMin: 6, repMax: 8, matchLoad: true }, 90, press);
+  assert.deepEqual(entry.sets.map((set) => set.side), ["L", "R", "L", "R"]);
+  assert.equal(entry.target.matchLoad, true);
+});
+
+test("left and right sides keep their own history, placeholders and set counts", () => {
+  const sided = (side, weight, reps) => ({ ...set(weight, reps), side });
+  const last = entry(press.id, [sided("L", 30, 8), sided("R", 25, 8), sided("L", 30, 7), sided("R", 25, 6)]);
+  const now = { ...newEntry(press.id, { targetSets: 2 }, 90, press) };
+  assert.equal(placeholderFor(now, 0, last).weight, 30);
+  assert.equal(placeholderFor(now, 1, last).weight, 25, "the right side lines up with last time's right side");
+  assert.equal(placeholderFor(now, 3, last).reps, 6);
+  assert.equal(entrySetCount(last), 2, "a left and right pair is one set");
+  assert.equal(workoutSetCount({ entries: [last] }), 2);
+  const index = new Map([[press.id, press]]);
+  assert.equal(muscleSets([workout("w", 1, null, [last])], index).find((row) => row.muscle === "chest").sets, 2);
+  const right = exerciseHistory([workout("w", 1, null, [entrySide(last, "R")])], press.id)[0];
+  assert.equal(right.topWeight, 25);
+  // matchLoad offers the second side what the first side just did.
+  const matched = newEntry(press.id, { targetSets: 1, matchLoad: true, matchReps: true }, 90, press);
+  matched.sets[0] = { ...matched.sets[0], weight: 35, reps: 7, done: true };
+  const ph = placeholderFor(matched, 1, last);
+  assert.equal(ph.weight, 35);
+  assert.equal(ph.reps, 7);
+});
+
+test("timed holds, distance and check tracks log, complete and progress on their own terms", () => {
+  assert.ok(TRACKS.includes("distance") && TRACKS.includes("check"));
+  assert.deepEqual(FIELDS.check, []);
+  assert.equal(isComplete({}, "check"), true);
+  assert.equal(isComplete({ meters: 40 }, "distance"), true);
+  assert.equal(isComplete({ weight: 50 }, "distance"), false);
+  assert.equal(setDistance({ meters: 30 }), 30);
+  const carry = { id: "x_carry", name: "Suitcase carry", muscle: "core", track: "distance", sides: "alternating", category: "corrective" };
+  const hold = entry(balance.id, [{ ...set(null, null), seconds: 30, side: "L" }, { ...set(null, null), seconds: 25, side: "R" }]);
+  const points = exerciseHistory([workout("a", 1, null, [hold])], balance.id);
+  assert.equal(points[0].longest, 30);
+  assert.equal(points[0].bestE1rm, 0, "no estimated 1RM for a hold");
+  const records = personalRecords([{ ...points[0] }]);
+  assert.equal(isPersonalRecord({ seconds: 31, done: true, type: "working" }, records, "timed"), true);
+  const carried = exerciseHistory([workout("c", 1, null, [entry(carry.id, [{ ...set(50, null), meters: 20 }])])], carry.id);
+  const carryRecords = personalRecords(carried);
+  assert.equal(isPersonalRecord({ meters: 30, weight: 50, done: true, type: "working" }, carryRecords, "distance"), true);
+  assert.equal(isPersonalRecord({ done: true, type: "working" }, carryRecords, "check"), false);
+  assert.equal(suggestion({ sets: [{ done: true, type: "working" }] }, {}, 5, "check"), null);
+});
+
+test("corrective, mobility and balance work stays out of hypertrophy, strength and session metrics", () => {
+  const wallSlide = { id: "x_slide", name: "Serratus wall slide", muscle: "shoulders", track: "strength", category: "corrective" };
+  const bench = BUILT_IN.find((x) => x.name === "Bench Press");
+  const index = new Map([[wallSlide.id, wallSlide], [bench.id, bench], [balance.id, balance]]);
+  assert.equal(exerciseCategory(wallSlide), "corrective");
+  assert.equal(exerciseCategory(bench), "strength", "existing exercises stay strength");
+  assert.equal(countsForVolume(wallSlide), false);
+  const day = 86_400_000;
+  const now = 20 * day;
+  const gym = workout("gym", now - day, null, [entry(bench.id, [set(100, 5), set(100, 5)])]);
+  const mixed = workout("mixed", now - 2 * day, null, [entry(wallSlide.id, [set(5, 10), set(5, 10)]), entry(bench.id, [set(100, 6)])]);
+  const home = workout("home", now - day + 1000, null, [entry(wallSlide.id, [set(5, 10)]), entry(balance.id, [{ ...set(null, null), seconds: 30 }])], { category: "corrective" });
+  const sets = muscleSets([gym, mixed, home], index);
+  assert.equal(sets.find((row) => row.muscle === "shoulders"), undefined, "corrective exercises add no shoulder sets, even inside a gym session");
+  assert.equal(sets.find((row) => row.muscle === "calves"), undefined);
+  assert.equal(sets.find((row) => row.muscle === "chest").sets, 3);
+  assert.deepEqual(liftProgress([gym, mixed, home], index, { now }).map((row) => row.exerciseId), [bench.id], "no e1RM trend for corrective work");
+  assert.equal(liftsThisWeek([gym, mixed, home], now), 2, "the home routine isn't a lifting session");
+  assert.equal(weekSummary([gym, mixed, home], 0).count, 2);
+  const earned = badges([gym, home]);
+  assert.equal(earned.find((badge) => badge.id === "first").earnedAt, gym.startedAt, "a home routine doesn't earn session badges");
+  assert.equal(profileSummary({ workouts: [gym, home], exerciseIndex: index, now }).totalSessions, 1);
+});
+
+test("review fixes: unilateral plans keep their set count, distance PRs are per set, sides start from bilateral history", () => {
+  const sided = (side) => ({ ...set(30, 8), side });
+  const workoutSided = { entries: [entry(press.id, [sided("L"), sided("R"), sided("L"), sided("R"), sided("L"), sided("R")])] };
+  const diff = splitDiff({ exercises: [{ exerciseId: press.id, targetSets: 3 }] }, workoutSided);
+  assert.equal(diff.exercises[0].targetSets, 3, "LRLRLR is 3 sets, not 6");
+  assert.deepEqual(diff.changes, []);
+  const carry = "x_carry";
+  const lastTime = exerciseHistory([workout("c", 1, null, [entry(carry, [40, 40, 40, 40].map((m) => ({ ...set(20, null), meters: m })))])], carry);
+  assert.equal(isPersonalRecord({ meters: 60, weight: 20, done: true, type: "working" }, personalRecords(lastTime), "distance"), true, "60 m beats a 40 m set, whatever the session total");
+  const bilateral = entry(press.id, [set(30, 8), set(30, 7)]);
+  const now = newEntry(press.id, { targetSets: 2 }, 90, press);
+  assert.equal(placeholderFor(now, 0, bilateral).weight, 30);
+  assert.equal(placeholderFor(now, 1, bilateral).weight, 30, "both sides start from last time's bilateral set");
+  assert.equal(placeholderFor(now, 3, bilateral).reps, 7);
+});
+
+test("old workouts and exercises keep their history, PRs and volume", () => {
+  const bench = BUILT_IN.find((x) => x.name === "Bench Press");
+  const index = new Map([[bench.id, bench]]);
+  const old = [workout("a", 1, "push", [entry(bench.id, [set(100, 5), set(105, 5)])]), workout("b", 2, "push", [entry(bench.id, [set(110, 3)])])];
+  const history = exerciseHistory(old, bench.id);
+  assert.equal(history.length, 2);
+  assert.equal(personalRecords(history).weight.weight, 110);
+  assert.equal(muscleSets(old, index).find((row) => row.muscle === "chest").sets, 3);
+  assert.equal(workoutSetCount(old[0]), 2);
+  assert.equal(placeholderFor(newEntry(bench.id, { targetSets: 2 }, 90, bench), 1, old[0].entries[0]).weight, 105);
 });

@@ -83,7 +83,7 @@ export function Keypad() {
   const config = FIELD[field] || FIELD.reps;
   const step = config.step();
   const stepLabel = field === "seconds" ? `${step}s` : format.weight(step);
-  const title: Record<string, string> = { weight: `Weight (${s.unit})`, reps: "Reps", incline: "Incline (%)", speed: `Speed (${format.speedUnit(s.unit)})`, seconds: "Time" };
+  const title: Record<string, string> = { weight: `Weight (${s.unit})`, reps: "Reps", incline: "Incline (%)", speed: `Speed (${format.speedUnit(s.unit)})`, seconds: "Time", meters: "Distance (m)" };
 
   // The fixed shell never moves; only the panel inside it slides. On iOS a
   // fixed element that carries its own transform animation can end up
