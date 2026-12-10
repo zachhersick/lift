@@ -28,7 +28,7 @@ import { saveSessionExercises } from "@/lib/actions.js";
 import { keepAwake, now, startRest, stopRest, unlockAudio } from "@/lib/timer.js";
 import * as format from "@/lib/format.js";
 import { useValue } from "@/lib/use-signal";
-import { completeSet, finishSetTimer } from "@/lib/logging.js";
+import { completeSet, finishSetTimer, setHint } from "@/lib/logging.js";
 import { setTimer, startSetTimer } from "@/lib/set-timer.js";
 import { cn } from "@/lib/utils";
 
@@ -207,7 +207,7 @@ export function WorkoutPage({ id }: { id: string }) {
   };
 
   const addExercise = (exercise: any) => {
-    const entry = newEntry(exercise.id, { targetSets: trackOf(exercise) === "cardio" ? 1 : 3 }, s.defaultRest);
+    const entry = newEntry(exercise.id, { targetSets: trackOf(exercise) === "cardio" ? 1 : 3 }, s.defaultRest, exercise);
     change((draft) => draft.entries.push(entry));
     if (live && view === "focus") focusOn(entry.id);
   };
@@ -538,6 +538,11 @@ function ExerciseCard({ workout, entry, index, label, live, change, onTitle }: {
   const previous = useMemo(() => previousEntry(history, entry.exerciseId, { before: workout.startedAt, excludeId: workout.id }), [history, entry.exerciseId, workout.startedAt]);
   const prior = useMemo(() => personalRecords(exerciseHistory(history, entry.exerciseId, { before: workout.startedAt, excludeId: workout.id })), [history, entry.exerciseId, workout.startedAt]);
   const hint = suggestion(previous?.entry, { repMin: entry.repMin, repMax: entry.repMax }, s.step, track, format.speedUnit(s.unit));
+  const sided = entry.sets.some((set: any) => set.side);
+  const sideHints = sided ? { L: setHint(entry, { side: "L" }, previous, track, s), R: setHint(entry, { side: "R" }, previous, track, s) } : null;
+  const hintFor = (set: any) => (set.side && sideHints ? (sideHints as any)[set.side] : hint);
+  const [planOpen, setPlanOpen] = useState(false);
+  const plan = planLines(entry, exercise);
 
   const changeEntry = (fn: (t: any, d: any) => void) =>
     change((draft) => {
@@ -555,19 +560,26 @@ function ExerciseCard({ workout, entry, index, label, live, change, onTitle }: {
   // time's), or run as a stopwatch when there's no target.
   const startTimer = (setIndex: number) => {
     const set = entry.sets[setIndex];
-    const ph = placeholderFor(entry, setIndex, previous?.entry, hint);
+    const ph = placeholderFor(entry, setIndex, previous?.entry, hintFor(set));
     closePad();
     unlockAudio();
     haptic(8);
     startSetTimer({ workoutId: workout.id, entryId: entry.id, setId: set.id, name: exercise.name, target: set.seconds ?? ph.seconds, sound: s.sound });
   };
 
+  // A unilateral exercise gets another pair (or another set of its one side).
   const addSet = () =>
     changeEntry((t) => {
       const above = t.sets[t.sets.length - 1];
       const warm = above?.type === "warmup";
-      const copied = Object.fromEntries(fields.map((f) => [f, warm ? null : (above?.[f] ?? null)]));
-      t.sets.push({ ...newSet(warm ? "working" : above?.type || "working"), ...copied });
+      const copy = (from: any) => Object.fromEntries(fields.map((f) => [f, warm ? null : (from?.[f] ?? null)]));
+      const sides = [...new Set(t.sets.map((set: any) => set.side).filter(Boolean))] as string[];
+      if (!sides.length) return void t.sets.push({ ...newSet(warm ? "working" : above?.type || "working"), ...copy(above) });
+      const order = sides.length > 1 ? (t.sets.find((set: any) => set.side)?.side === "R" ? ["R", "L"] : ["L", "R"]) : sides;
+      for (const side of order) {
+        const last = [...t.sets].reverse().find((set: any) => set.side === side);
+        t.sets.push({ ...newSet(warm ? "working" : last?.type || "working"), ...copy(last), side });
+      }
     });
 
   const move = (delta: number) =>
@@ -609,18 +621,24 @@ function ExerciseCard({ workout, entry, index, label, live, change, onTitle }: {
     change((draft) => (draft.entries = draft.entries.filter((item: any) => item.id !== entry.id)));
   };
 
-  const range =
-    track === "strength" && entry.repMin && entry.repMax ? `${entry.repMin === entry.repMax ? entry.repMin : `${entry.repMin}–${entry.repMax}`} reps` : track === "cardio" ? "Cardio" : track === "timed" ? "Timed" : "";
-  // Cardio has three inputs, so its "previous" numbers live in the ghosts instead of a column.
-  const grid = track === "cardio" ? "grid-cols-[30px_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.25fr)_44px]" : "grid-cols-[34px_minmax(0,1fr)_76px_60px_44px]";
+  const range = targetText(entry, track);
+  // Cardio and distance have three inputs, so their "previous" numbers live
+  // in the ghosts instead of a column; a check set has none.
+  const three = fields.length === 3;
+  const grid = three ? "grid-cols-[34px_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.25fr)_44px]" : track === "check" ? "grid-cols-[34px_minmax(0,1fr)_44px]" : "grid-cols-[34px_minmax(0,1fr)_76px_60px_44px]";
   const headers =
     track === "cardio"
       ? ["Set", "Incl %", format.speedUnit(s.unit), "Time"]
-      : track === "timed"
-        ? ["Set", "Previous", "Time", "Reps"]
-        : ["Set", "Previous", s.unit, "Reps"];
+      : track === "distance"
+        ? ["Set", s.unit, "Meters", "Time"]
+        : track === "check"
+          ? ["Set", "Previous"]
+          : track === "timed"
+            ? ["Set", "Previous", "Time", "Reps"]
+            : ["Set", "Previous", s.unit, "Reps"];
   const show = (name: string, value: number) => (name === "seconds" ? format.clock(value) : format.weight(value));
   let number = 0;
+  const sideNumber: Record<string, number> = {};
 
   return (
     <div className={cn("relative", label && "pl-4")}>
@@ -667,19 +685,48 @@ function ExerciseCard({ workout, entry, index, label, live, change, onTitle }: {
           </button>
         ) : null}
         {entry.notes ? <p className="mx-1.5 mt-2 rounded-[10px] bg-muted px-3 py-2 text-[14px]">{entry.notes}</p> : null}
+        {plan.length ? (
+          <div className="mx-1.5 mt-3 rounded-[10px] bg-muted px-3 py-2 text-[14px]">
+            <button aria-expanded={planOpen} className="flex w-full items-center justify-between gap-2 text-left" onClick={() => setPlanOpen(!planOpen)} type="button">
+              <span className={cn("min-w-0", planOpen ? "text-muted-foreground" : "truncate")}>{planOpen ? "Plan" : plan[0].text}</span>
+              {plan.length > 1 ? <ChevronDown className={cn("size-4 shrink-0 text-muted-foreground transition-transform", planOpen && "rotate-180")} strokeWidth={1.75} /> : null}
+            </button>
+            {planOpen ? (
+              <dl className="mt-2 flex flex-col gap-1.5">
+                {plan.slice(1).map((line) => (
+                  <div key={line.label}>
+                    <dt className="text-[12px] text-muted-foreground">{line.label}</dt>
+                    <dd className="whitespace-pre-line">{line.text}</dd>
+                  </div>
+                ))}
+              </dl>
+            ) : null}
+          </div>
+        ) : null}
 
-        <p className={cn("mx-1.5 mt-3 flex items-center gap-1.5 text-[13px]", hint?.kind === "up" ? "font-medium text-success" : "text-muted-foreground")}>
-          {hint ? (
-            hint.kind === "up" ? <ArrowUp className="size-3.5" strokeWidth={2} /> : <ArrowRight className="size-3.5" strokeWidth={1.75} />
-          ) : (
-            <Flame className="size-3.5" strokeWidth={1.75} />
-          )}
-          {hint ? hint.text : "First time. This sets your baseline."}
-        </p>
+        {sideHints && (sideHints.L || sideHints.R) ? (
+          <div className="mx-1.5 mt-3 flex flex-col gap-0.5 text-[13px] text-muted-foreground">
+            {(["L", "R"] as const).filter((side) => (sideHints as any)[side]).map((side) => (
+              <p className={cn("flex items-center gap-1.5", (sideHints as any)[side].kind === "up" && "font-medium text-success")} key={side}>
+                <span className="sets w-4 text-foreground">{side}</span>
+                {(sideHints as any)[side].text}
+              </p>
+            ))}
+          </div>
+        ) : (
+          <p className={cn("mx-1.5 mt-3 flex items-center gap-1.5 text-[13px]", hint?.kind === "up" ? "font-medium text-success" : "text-muted-foreground")}>
+            {hint ? (
+              hint.kind === "up" ? <ArrowUp className="size-3.5" strokeWidth={2} /> : <ArrowRight className="size-3.5" strokeWidth={1.75} />
+            ) : (
+              <Flame className="size-3.5" strokeWidth={1.75} />
+            )}
+            {hint ? hint.text : track === "check" ? "Tick each set as you do it." : "First time. This sets your baseline."}
+          </p>
+        )}
 
         <div aria-hidden="true" className={cn("mt-3 grid gap-1.5 px-1.5 text-[12px] text-muted-foreground", grid)}>
           {headers.map((h, i) => (
-            <span className={i >= (track === "cardio" ? 1 : 2) ? "text-center" : undefined} key={h}>
+            <span className={i >= (three ? 1 : 2) ? "text-center" : undefined} key={h}>
               {h}
             </span>
           ))}
@@ -690,7 +737,9 @@ function ExerciseCard({ workout, entry, index, label, live, change, onTitle }: {
           <AnimatePresence initial={false}>
             {entry.sets.map((set: any, setIndex: number) => {
               if (set.type !== "warmup") number += 1;
-              const ph = placeholderFor(entry, setIndex, previous?.entry, hint);
+              if (set.side && set.type !== "warmup") sideNumber[set.side] = (sideNumber[set.side] || 0) + 1;
+              const label = set.side ? `${set.type !== "warmup" ? sideNumber[set.side] : TYPE_LABEL[set.type] || ""}${set.side}` : TYPE_LABEL[set.type] || number;
+              const ph = placeholderFor(entry, setIndex, previous?.entry, hintFor(set));
               const pr = set.done && isPersonalRecord(set, prior, track);
               const timing = running?.setId === set.id;
               const field = (name: string) => {
@@ -727,7 +776,7 @@ function ExerciseCard({ workout, entry, index, label, live, change, onTitle }: {
                   transition={spring}
                 >
                   <button
-                    aria-label={`Set ${setIndex + 1}, ${TYPE_NAME[set.type || "working"]}`}
+                    aria-label={`Set ${setIndex + 1}${set.side ? `, ${set.side === "L" ? "left" : "right"} side` : ""}, ${TYPE_NAME[set.type || "working"]}`}
                     className={cn("sets grid h-9 place-items-center rounded-lg text-[15px]", set.done ? "bg-transparent" : "bg-muted", TYPE_COLOR[set.type])}
                     onClick={() => {
                       closePad();
@@ -735,9 +784,9 @@ function ExerciseCard({ workout, entry, index, label, live, change, onTitle }: {
                     }}
                     type="button"
                   >
-                    {TYPE_LABEL[set.type] || number}
+                    {label}
                   </button>
-                  {track !== "cardio" ? (
+                  {!three ? (
                     <button
                       aria-label={ph.prev ? `Copy last time, ${format.shortSet(ph.prev, track)}` : "No previous set"}
                       className="sets h-10 truncate pl-1 text-left text-[14px] text-muted-foreground disabled:text-muted-foreground/40"
@@ -763,7 +812,7 @@ function ExerciseCard({ workout, entry, index, label, live, change, onTitle }: {
                     >
                       <Square className="size-4 fill-current" strokeWidth={1.75} />
                     </button>
-                  ) : track !== "strength" && !set.done && set.seconds == null ? (
+                  ) : track !== "strength" && track !== "check" && !set.done && set.seconds == null ? (
                     <motion.button
                       aria-label={ph.seconds ? `Start a ${format.clock(ph.seconds)} countdown` : "Start a stopwatch"}
                       className="relative grid h-10 place-items-center rounded-lg bg-muted text-primary"
@@ -872,7 +921,7 @@ function ExerciseCard({ workout, entry, index, label, live, change, onTitle }: {
       <NoteSheet exercise={exercise} id={entry.exerciseId} onClose={() => setSheet(null)} open={sheet === "note"} />
       <PeekSheet id={entry.exerciseId} onClose={() => setSheet(null)} open={sheet === "peek"} workout={workout} />
 
-      <Sheet onClose={() => setSheet(null)} open={typeof sheet === "object" && sheet !== null} title={sheet && typeof sheet === "object" ? `Set ${sheet.type + 1}` : ""}>
+      <Sheet onClose={() => setSheet(null)} open={typeof sheet === "object" && sheet !== null} title={sheet && typeof sheet === "object" ? `Set ${sheet.type + 1}${entry.sets[sheet.type]?.side ? ` · ${entry.sets[sheet.type].side === "L" ? "left" : "right"}` : ""}` : ""}>
         {sheet && typeof sheet === "object" && entry.sets[sheet.type] ? (
           <>
             <Card className="divide-y divide-border">
@@ -890,7 +939,8 @@ function ExerciseCard({ workout, entry, index, label, live, change, onTitle }: {
                 </Row>
               ))}
             </Card>
-            {track !== "strength" && !entry.sets[sheet.type].done ? (
+            <SetExtras key={entry.sets[sheet.type].id} onChange={(patch) => changeEntry((t) => Object.assign(t.sets[sheet.type], patch))} set={entry.sets[sheet.type]} />
+            {track !== "strength" && track !== "check" && !entry.sets[sheet.type].done ? (
               <Card>
                 <Row
                   icon={Play}
@@ -926,6 +976,60 @@ function ExerciseCard({ workout, entry, index, label, live, change, onTitle }: {
       <ExercisePicker exclude={[entry.exerciseId]} onClose={() => setSheet(null)} onPick={(picked) => changeEntry((t) => (t.exerciseId = picked.id))} open={sheet === "swap"} title="Swap exercise" />
       <EditExerciseSheet id={entry.exerciseId} onClose={() => setSheet(null)} open={sheet === "edit"} />
     </div>
+  );
+}
+
+// What the plan asks for, in the exercise card's subtitle: reps or time,
+// per side, tempo, effort and load.
+function targetText(entry: any, track: string) {
+  const t = entry.target || {};
+  const parts = [] as string[];
+  const span = (a: any, b: any, unit = "") => (a == null && b == null ? "" : a != null && b != null && a !== b ? `${a}–${b}${unit}` : `${a ?? b}${unit}`);
+  if (track === "strength" && entry.repMin && entry.repMax) parts.push(`${span(entry.repMin, entry.repMax)} reps`);
+  else if ((track === "timed" || track === "distance") && (t.secMin != null || t.secMax != null)) parts.push(span(t.secMin, t.secMax, " s"));
+  else if (track === "cardio") parts.push("Cardio");
+  else if (track === "timed") parts.push("Timed");
+  else if (track === "check") parts.push("Check off");
+  if (t.meters) parts.push(`${t.meters} m`);
+  if (t.side === "left" || t.side === "right") parts.push(`${t.side} only`);
+  else if (entry.sets?.some((set: any) => set.side)) parts.push("per side");
+  if (t.targetWeight) parts.push(`@ ${t.targetWeight}`);
+  if (t.tempo) parts.push(`tempo ${t.tempo}`);
+  if (t.rir != null) parts.push(`${t.rir} RIR`);
+  if (t.rpe != null) parts.push(`RPE ${t.rpe}`);
+  return parts.filter(Boolean).join(" · ");
+}
+
+// Instructions shown during the workout, from the prescription snapshot and
+// the exercise itself. The first line is the summary.
+function planLines(entry: any, exercise: any) {
+  const t = entry.target || {};
+  const sides = [t.startSide ? `Start with the ${t.startSide} side.` : "", t.matchLoad ? "Use the same load on both sides." : "", t.matchReps ? "Match reps (or time) on both sides." : "", t.independentProgression ? "Each side progresses on its own." : ""].filter(Boolean).join(" ");
+  const lines = [
+    { label: "Purpose", text: t.purpose },
+    { label: "How", text: t.instructions || exercise?.instructions },
+    { label: "Sides", text: [sides, t.sideNotes?.left ? `Left: ${t.sideNotes.left}` : "", t.sideNotes?.right ? `Right: ${t.sideNotes.right}` : ""].filter(Boolean).join("\n") },
+    { label: "Progress when", text: t.progression },
+    { label: "Too hard", text: t.regression },
+    { label: "Equipment", text: t.equipmentNote }
+  ].filter((line) => line.text);
+  if (!lines.length) return [];
+  return [{ label: "Plan", text: lines[0].text }, ...lines];
+}
+
+// Reps in reserve, discomfort (0–10) and a note on movement quality for one set.
+function SetExtras({ set, onChange }: { set: any; onChange: (patch: any) => void }) {
+  const [note, setNote] = useState(set.note || "");
+  return (
+    <Card className="divide-y divide-border">
+      <Row subtitle="How many more you could have done" title="Reps in reserve">
+        <Stepper format={(v) => (v < 0 ? "—" : String(v))} label="reps in reserve" max={10} min={-1} onChange={(v) => onChange({ rir: v < 0 ? null : v })} value={set.rir ?? -1} />
+      </Row>
+      <Row subtitle="0 none, 10 worst" title="Discomfort">
+        <Stepper format={(v) => (v < 0 ? "—" : String(v))} label="discomfort" max={10} min={-1} onChange={(v) => onChange({ discomfort: v < 0 ? null : v })} value={set.discomfort ?? -1} />
+      </Row>
+      <input aria-label="Set note" className="h-12 w-full bg-transparent px-4 text-[15px] outline-none" maxLength={200} onBlur={() => note.trim() !== (set.note || "") && onChange({ note: note.trim() || null })} onChange={(e) => setNote(e.currentTarget.value)} placeholder="Technique or movement quality" value={note} />
+    </Card>
   );
 }
 

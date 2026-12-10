@@ -2,7 +2,7 @@
 // weekly review read, and insights(), the rule cards. Each card has an
 // `area` and a `source`; keep the Coach page reference list in step.
 
-import { dateKey, e1rm, exerciseHistory, finished, live, mean, orderedDays, trackOf, trend, workingSets, workoutSetCount, workoutVolume } from "./core.js";
+import { dateKey, e1rm, exerciseHistory, exerciseCategory, finished, live, mean, orderedDays, trackOf, trend, workingSets, workoutSetCount, workoutVolume } from "./core.js";
 import { countsForStrength, nextSplitDay, strengthItems } from "./program.js";
 import { DAY_MS, RATE_BANDS, dailyIntake, dayTotals, energyPlan, microAverages, rateStatus, shiftDateKey, weightRate } from "./nutrition.js";
 import { GO_TO, MAIN_MUSCLES, VOLUME_RANGE, cardioSeconds, groupOf, isCompound, isPull, isPush, lifting, muscleSets, secondaryGroups, splitWeeklySets } from "./volume.js";
@@ -13,14 +13,16 @@ const round1 = (n) => Math.round(n * 10) / 10;
 
 // Your most-trained lifts over the last `weeks` weeks: best e1RM now, how
 // much it moved (total and per week), and how many sessions since it last
-// beat its best. Strength exercises with weight only.
+// beat its best. Strength exercises with weight only: no estimated 1RM for
+// mobility, holds, balance or corrective work.
 export function liftProgress(workouts, exerciseIndex = null, { now = Date.now(), weeks = 8, limit = 6 } = {}) {
   const from = now - weeks * 7 * DAY_MS;
   const counts = new Map();
   for (const workout of finished(workouts)) {
     if (workout.rest || workout.startedAt < from || workout.startedAt > now) continue;
     for (const entry of workout.entries || []) {
-      if (trackOf(exerciseIndex?.get(entry.exerciseId)) !== "strength") continue;
+      const exercise = exerciseIndex?.get(entry.exerciseId);
+      if (trackOf(exercise) !== "strength" || exerciseCategory(exercise) !== "strength") continue;
       if (workingSets(entry).some((set) => (Number(set.weight) || 0) > 0)) counts.set(entry.exerciseId, (counts.get(entry.exerciseId) || 0) + 1);
     }
   }
@@ -51,8 +53,9 @@ export function liftProgress(workouts, exerciseIndex = null, { now = Date.now(),
 // least one completed working set. The weekly AI review waits for
 // REVIEW_MIN_LIFTS of them, so there's a week of training to review.
 export const REVIEW_MIN_LIFTS = 3;
+// Corrective, mobility and cardio sessions don't count.
 export function liftsThisWeek(workouts, now = Date.now()) {
-  return finished(workouts).filter((workout) => !workout.rest && workout.startedAt > now - 7 * DAY_MS && workout.startedAt <= now && (workout.entries || []).some((entry) => workingSets(entry).length)).length;
+  return finished(workouts).filter((workout) => !workout.rest && countsForStrength(workout.category) && workout.startedAt > now - 7 * DAY_MS && workout.startedAt <= now && (workout.entries || []).some((entry) => workingSets(entry).length)).length;
 }
 
 // ---------- coaching context ----------
@@ -62,11 +65,11 @@ export function liftsThisWeek(workouts, now = Date.now()) {
 // AI review is written from. `dayOf` turns a time into a date key (the
 // server passes one in your time zone).
 export function coachingContext({ workouts = [], meals = [], bodyweights = [], settings = {}, exerciseIndex = null, splitDays = [], splitName = null, occurrences = [], routines = [], now = Date.now(), dayOf = dateKey, weeks = 4 } = {}) {
-  const twoWeeks = finished(workouts).filter((workout) => !workout.rest && workout.startedAt >= now - 14 * DAY_MS && workout.startedAt <= now);
+  const twoWeeks = finished(workouts).filter((workout) => !workout.rest && countsForStrength(workout.category) && workout.startedAt >= now - 14 * DAY_MS && workout.startedAt <= now);
   const today = dayOf(now);
   const plan = energyPlan(meals, bodyweights, settings, today);
   const intake = dailyIntake(meals);
-  const sessionList = finished(workouts).filter((workout) => !workout.rest);
+  const sessionList = finished(workouts).filter((workout) => !workout.rest && countsForStrength(workout.category));
   const weekRows = [];
   for (let i = weeks - 1; i >= 0; i -= 1) {
     const to = shiftDateKey(today, -7 * i);
@@ -173,7 +176,10 @@ export function insights({ workouts = [], meals = [], bodyweights = [], settings
   const plan = energyPlan(meals, bodyweights, settings, today);
   const { targets, maintenance } = plan;
   const intake = dailyIntake(meals);
-  const sessions = finished(workouts).filter((workout) => !workout.rest && workout.startedAt <= now);
+  // Training sessions for the strength rules; every session (cardio, home
+  // routines) for cardio minutes.
+  const everySession = finished(workouts).filter((workout) => !workout.rest && workout.startedAt <= now);
+  const sessions = everySession.filter((workout) => countsForStrength(workout.category));
   const before = (days) => Array.from({ length: days }, (_, i) => shiftDateKey(today, -i - 1));
   const logged = (days) => before(days).map((date) => intake.get(date)).filter(Boolean);
   const lifts = liftProgress(workouts, exerciseIndex, { now });
@@ -506,9 +512,9 @@ export function insights({ workouts = [], meals = [], bodyweights = [], settings
   }
 
   // 14. Weekly cardio against health guidelines, once you're logging it.
-  const cardioEver = sessions.some((workout) => cardioSeconds(workout, exerciseIndex) > 0);
+  const cardioEver = everySession.some((workout) => cardioSeconds(workout, exerciseIndex) > 0);
   if (cardioEver && recent.length >= 2) {
-    const minutes = Math.round(sessions.filter((workout) => workout.startedAt >= now - 7 * DAY_MS).reduce((sum, workout) => sum + cardioSeconds(workout, exerciseIndex), 0) / 60);
+    const minutes = Math.round(everySession.filter((workout) => workout.startedAt >= now - 7 * DAY_MS).reduce((sum, workout) => sum + cardioSeconds(workout, exerciseIndex), 0) / 60);
     if (minutes < 150) {
       cards.push({
         id: "cardio",

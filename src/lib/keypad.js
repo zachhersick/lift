@@ -18,7 +18,8 @@ export const FIELD = {
   reps: { decimal: false, max: 999, step: () => 1 },
   incline: { decimal: true, max: 40, step: () => 0.5 },
   speed: { decimal: true, max: 40, step: () => 0.1 },
-  seconds: { time: true, max: 99 * 60 + 59, step: () => 15 }
+  seconds: { time: true, max: 99 * 60 + 59, step: () => 15 },
+  meters: { decimal: true, max: 100000, step: () => 5 }
 };
 
 const isTime = (field) => Boolean(FIELD[field]?.time);

@@ -14,7 +14,7 @@ import { addDay, applyTemplate, createSplit, saveSessionExercises } from "@/lib/
 import { notify } from "@/lib/notify";
 import { ask } from "@/lib/dialogs";
 import { TEMPLATES } from "@/lib/exercises.js";
-import { copySessions, daySessions, fromAssistant, indirectMuscles, lastDoneAt, MAIN_MUSCLES, MAIN_SESSION, nextSplitDay, programSummary, SESSION_CATEGORIES, SESSION_LABELS, splitIdOf, splitWeeklySets, supersetLabels, trackOf, uid, VOLUME_RANGE } from "@/lib/model.js";
+import { copySessions, daySessions, fromAssistant, indirectMuscles, isUnilateral, lastDoneAt, MAIN_MUSCLES, MAIN_SESSION, nextSplitDay, programSummary, SESSION_CATEGORIES, SESSION_LABELS, splitIdOf, splitWeeklySets, supersetLabels, trackOf, uid, VOLUME_RANGE } from "@/lib/model.js";
 import { go, route } from "@/lib/router.js";
 import { exerciseIndex, exerciseName, finishedWorkouts, occurrences, records, remove, removeSplit, routines, saveMany, saveSettings, saveSplit, settings, splits, update, workouts as allWorkouts } from "@/lib/store.js";
 import * as format from "@/lib/format.js";
@@ -613,9 +613,14 @@ function TargetSheet({ open, index, items, onClose, onSave, onEdit, others = [],
   const hasNext = index < items.length - 1;
   const track = trackOf(exerciseIndex.value.get(draft.exerciseId));
 
+  const exercise = exerciseIndex.value.get(draft.exerciseId);
+  const sided = isUnilateral(exercise);
+  const put = (patch: any) => setDraft({ ...draft, ...patch });
   const saveIt = () => {
     const list = items.map((item) => ({ ...item }));
-    list[index] = { ...draft, repMax: Math.max(draft.repMin, draft.repMax) };
+    // Empty optional targets are left out rather than stored blank.
+    const clean = Object.fromEntries(Object.entries({ ...draft, repMax: Math.max(draft.repMin, draft.repMax) }).filter(([, v]) => v !== "" && v !== null && v !== undefined && v !== false));
+    list[index] = clean;
     if (hasNext) {
       const together = list[index].supersetId && list[index + 1].supersetId === list[index].supersetId;
       if (linked && !together) {
@@ -659,6 +664,73 @@ function TargetSheet({ open, index, items, onClose, onSave, onEdit, others = [],
       ) : (
         <p className="px-1 text-[13px] text-muted-foreground">{track === "cardio" ? "Cardio sets log incline, speed and time." : "Timed sets log a time, with optional reps."} Each set can use the built-in timer.</p>
       )}
+      {track === "timed" || track === "distance" ? (
+        <Section footer="Per set (and per side for one-sided exercises). Leave at — for no target." title="Time target">
+          <Card className="divide-y divide-border">
+            <Row title="At least">
+              <Stepper format={(v) => (v ? `${v} s` : "—")} label="seconds, least" max={600} min={0} onChange={(v) => put({ secMin: v || null, secMax: draft.secMax && v > draft.secMax ? v : draft.secMax })} step={5} value={draft.secMin || 0} />
+            </Row>
+            <Row title="Up to">
+              <Stepper format={(v) => (v ? `${v} s` : "—")} label="seconds, most" max={600} min={0} onChange={(v) => put({ secMax: v || null })} step={5} value={draft.secMax || 0} />
+            </Row>
+          </Card>
+        </Section>
+      ) : null}
+      {sided ? (
+        <Section footer="Nothing is added to a side unless you set it here." title="Sides">
+          <div className="flex flex-wrap gap-2">
+            {[["", "Both sides"], ["left", "Left only"], ["right", "Right only"]].map(([value, label]) => (
+              <Chip key={label} on={(draft.side || "") === value} onClick={() => put({ side: value || null })}>
+                {label}
+              </Chip>
+            ))}
+          </div>
+          {!draft.side ? (
+            <Card className="divide-y divide-border">
+              <Row title="Start with">
+                <span className="flex gap-1">
+                  {["left", "right"].map((side) => (
+                    <Chip key={side} on={(draft.startSide || "left") === side} onClick={() => put({ startSide: side })}>
+                      {format.capitalize(side)}
+                    </Chip>
+                  ))}
+                </span>
+              </Row>
+              <Row title="Match the load on both sides">
+                <Toggle checked={Boolean(draft.matchLoad)} label="Match load" onChange={(v) => put({ matchLoad: v })} />
+              </Row>
+              <Row title="Match reps or time">
+                <Toggle checked={Boolean(draft.matchReps)} label="Match reps" onChange={(v) => put({ matchReps: v })} />
+              </Row>
+              <Row title="Each side progresses on its own">
+                <Toggle checked={Boolean(draft.independentProgression)} label="Independent progression" onChange={(v) => put({ independentProgression: v })} />
+              </Row>
+            </Card>
+          ) : null}
+        </Section>
+      ) : null}
+      <Section title="Effort and tempo">
+        <Card className="divide-y divide-border">
+          <Row title="Reps in reserve">
+            <Stepper format={(v) => (v < 0 ? "—" : String(v))} label="reps in reserve" max={6} min={-1} onChange={(v) => put({ rir: v < 0 ? null : v })} value={draft.rir ?? -1} />
+          </Row>
+          <Row title="Tempo">
+            <input aria-label="Tempo" className="w-28 bg-transparent text-right text-[15px] text-muted-foreground outline-none" maxLength={12} onChange={(e) => put({ tempo: e.currentTarget.value })} placeholder="3-1-1-0" value={draft.tempo || ""} />
+          </Row>
+        </Card>
+      </Section>
+      <Section footer="Shown on the exercise during the workout." title="Notes for the workout">
+        <Card className="flex flex-col divide-y divide-border">
+          {[
+            ["instructions", "How to do it"],
+            ["purpose", "What it's for"],
+            ["progression", "Progress when…"],
+            ["regression", "If it's too hard…"]
+          ].map(([key, label]) => (
+            <input aria-label={label} className="h-12 bg-transparent px-4 text-[15px] outline-none" key={key} maxLength={300} onChange={(e) => put({ [key]: e.currentTarget.value })} placeholder={label} value={draft[key] || ""} />
+          ))}
+        </Card>
+      </Section>
       <Section title="Rest between sets">
         <div className="flex flex-wrap gap-2">
           {RESTS.map((sec) => (

@@ -25,6 +25,14 @@ export function setContext(workout, entry) {
   return { exercise, track, previous, prior, hint };
 }
 
+// The hint and last time for one set: per side when the exercise logs sides,
+// so each side's numbers come from its own history.
+export function setHint(entry, set, previous, track, s) {
+  if (!set?.side) return null;
+  const side = (e) => (e ? { ...e, sets: (e.sets || []).filter((x) => x.side === set.side) } : e);
+  return suggestion(side(previous?.entry), { repMin: entry.target?.perSide?.[set.side === "L" ? "left" : "right"]?.repMin ?? entry.repMin, repMax: entry.target?.perSide?.[set.side === "L" ? "left" : "right"]?.repMax ?? entry.repMax }, s.step, track, speedUnit(s.unit));
+}
+
 export function completeSet(workoutId, entryId, setId, patch = {}) {
   const workout = records.value.get(workoutId);
   const entries = workout?.entries || [];
@@ -35,7 +43,7 @@ export function completeSet(workoutId, entryId, setId, patch = {}) {
   if (!set) return { ok: false };
   const s = settings.value;
   const { exercise, track, previous, prior, hint } = setContext(workout, entry);
-  const ph = placeholderFor(entry, setIndex, previous?.entry, hint);
+  const ph = placeholderFor(entry, setIndex, previous?.entry, set.side ? setHint(entry, set, previous, track, s) : hint);
 
   const merged = { ...set, ...patch };
   for (const field of FIELDS[track]) {
@@ -43,7 +51,7 @@ export function completeSet(workoutId, entryId, setId, patch = {}) {
   }
   if (track === "strength" && merged.weight == null && exercise.equipment === "bodyweight") merged.weight = 0;
   if (!isComplete(merged, track)) {
-    const missing = track === "strength" ? (merged.reps ? "the weight" : "reps") : "a time";
+    const missing = track === "strength" ? (merged.reps ? "the weight" : "reps") : track === "distance" ? "a distance or time" : "a time";
     notify(`Enter ${missing} first`, { status: "error" });
     return { ok: false };
   }

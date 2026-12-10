@@ -236,10 +236,11 @@ export function sessionWorkoutName(day, session, sessionCount = 1) {
 
 // A new workout for one session of a day, tied to its occurrence. It keeps the
 // session's category and a copy of each exercise's prescription.
-export function workoutFromSession(day, session, { occurrence = null, sessionCount = 1, now = Date.now(), defaultRest = 120 } = {}) {
+export function workoutFromSession(day, session, { occurrence = null, sessionCount = 1, now = Date.now(), defaultRest = 120, exerciseIndex = null } = {}) {
   return workoutFromDay(day, {
     now,
     defaultRest,
+    exerciseIndex,
     exercises: session?.exercises || [],
     name: sessionWorkoutName(day, session, sessionCount),
     extra: { sessionId: session?.id || MAIN_SESSION, occurrenceId: occurrence, category: session?.category || "strength", ...(session?.routineId ? { routineId: session.routineId } : {}) }

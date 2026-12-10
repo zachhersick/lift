@@ -109,8 +109,16 @@ export function digitsAsClock(text) {
   return `${Number(padded.slice(0, -2))}:${padded.slice(-2)}`;
 }
 
+const sidePrefix = (set) => (set?.side ? `${set.side} ` : "");
+
 // One set as a line of text, for summaries and history.
 export function describeSet(set, track = "strength", unit = "lb") {
+  return sidePrefix(set) + describeOne(set, track, unit);
+}
+
+function describeOne(set, track, unit) {
+  if (track === "check") return "Done";
+  if (track === "distance") return [set.meters != null ? `${weight(set.meters)} m` : "", set.seconds ? clock(set.seconds) : "", Number(set.weight) ? `${weight(set.weight)} ${unit}` : ""].filter(Boolean).join(" · ");
   if (track === "cardio") {
     const parts = [];
     if (set.incline != null) parts.push(`${weight(set.incline)}%`);
@@ -127,6 +135,8 @@ export function describeSet(set, track = "strength", unit = "lb") {
 // Short form for chips and "previous" cells.
 export function shortSet(set, track = "strength") {
   if (!set) return "";
+  if (track === "check") return "Done";
+  if (track === "distance") return set.meters != null ? `${weight(set.meters)} m` : clock(set.seconds || 0);
   if (track === "cardio") return `${clock(set.seconds || 0)}${set.incline != null ? ` @ ${weight(set.incline)}%` : ""}`;
   if (track === "timed") return `${clock(set.seconds || 0)}${set.reps ? ` × ${set.reps}` : ""}`;
   return `${weight(set.weight)} × ${set.reps}`;

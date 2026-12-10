@@ -1,6 +1,6 @@
 // Things several pages do: start a workout or a session, skip one, finish a
 // training day, set up a split.
-import { activeWorkout, currentSplit, program, records, routines, save, saveMany, settings, splits, update } from "./store.js";
+import { activeWorkout, currentSplit, exerciseIndex, program, records, routines, save, saveMany, settings, splits, update } from "./store.js";
 import { daySessions, MAIN_SESSION, MAIN_SPLIT, occurrencePlan, splitIdOf, uid, workoutFromDay, workoutFromSession } from "./model.js";
 import { go } from "./router.js";
 import { ask } from "./dialogs";
@@ -58,7 +58,7 @@ function occurrenceRecord(occurrence, change = {}, now = Date.now()) {
 export async function startSession(occurrence, session) {
   if (await busy()) return;
   const now = Date.now();
-  const workout = workoutFromSession(occurrence.day, session, { occurrence: occurrence.id, sessionCount: occurrence.sessions.length, now, defaultRest: settings.value.defaultRest });
+  const workout = workoutFromSession(occurrence.day, session, { occurrence: occurrence.id, sessionCount: occurrence.sessions.length, now, defaultRest: settings.value.defaultRest, exerciseIndex: exerciseIndex.value });
   await saveMany([...(records.value.get(occurrence.id) ? [] : [occurrenceRecord(occurrence, {}, now)]), workout]);
   go(`workout/${workout.id}`);
 }
