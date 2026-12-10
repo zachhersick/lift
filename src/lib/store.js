@@ -3,7 +3,7 @@
 // through save/update/remove.
 import { computed, signal } from "@preact/signals-core";
 import { BUILT_IN, indexExercises } from "./exercises.js";
-import { badges, BARS, bodyweightId, dateKey, energyPlan, finished, insights, keepIfSame, listSplits, live, MAIN_SPLIT_NAME, newer, PLATES, profileSummary, uid } from "./model.js";
+import { badges, BARS, bodyweightId, dateKey, energyPlan, finished, insights, keepIfSame, listSplits, live, MAIN_SPLIT_NAME, newer, PLATES, profileSummary, programState, uid } from "./model.js";
 import * as db from "./db.js";
 import { databaseName } from "./account.js";
 
@@ -43,6 +43,8 @@ export const workoutsAll = ofKind("workout");
 const bodyweightsAll = ofKind("bodyweight");
 const mealsAll = ofKind("meal");
 const reviewsAll = ofKind("coachReview");
+const routinesAll = ofKind("routine");
+const occurrencesAll = ofKind("occurrence");
 
 // Bar and plates default to the unit's standard set until you change them.
 export const settings = computed(() => {
@@ -57,6 +59,13 @@ export const splits = computed(() => listSplits(splitRecords.value, splitDaysAll
 export const currentSplit = computed(() => splits.value.find((split) => split.current));
 export const splitDays = computed(() => currentSplit.value.days);
 export const workouts = computed(() => live(workoutsAll.value));
+// Shared session routines, and every training-day occurrence (deleted ones
+// included in the raw list so programState can ignore them itself).
+export const routines = computed(() => live(routinesAll.value).sort((a, b) => String(a.name).localeCompare(String(b.name))));
+export const occurrences = occurrencesAll;
+// Where the current split stands: today's training day and its sessions,
+// earlier days left unfinished. Null until the split has days.
+export const program = computed(() => programState({ days: splitDays.value, workouts: workoutsAll.value, occurrences: occurrencesAll.value, routines: routinesAll.value }));
 export const finishedWorkouts = computed(() => finished(workoutsAll.value));
 // Logged training sessions, without the "rest day done" markers.
 export const sessions = computed(() => finishedWorkouts.value.filter((workout) => !workout.rest));
@@ -99,7 +108,7 @@ export const profile = computed(() => profileSummary({ workouts: workoutsAll.val
 export const badgeList = computed(() => badges(workoutsAll.value, { bodyweights: bodyweightsAll.value, unit: settings.value.unit, timeZone: settings.value.timeZone || undefined, vip: membership.value.vip }));
 
 // The Coach's cards, and the weekly reviews Claude wrote, newest first.
-export const coach = computed(() => insights({ workouts: workoutsAll.value, meals: mealsAll.value, bodyweights: bodyweightsAll.value, settings: settings.value, exerciseIndex: exerciseIndex.value, splitDays: splitDays.value }));
+export const coach = computed(() => insights({ workouts: workoutsAll.value, meals: mealsAll.value, bodyweights: bodyweightsAll.value, settings: settings.value, exerciseIndex: exerciseIndex.value, splitDays: splitDays.value, routines: routinesAll.value }));
 export const coachReviews = computed(() => live(reviewsAll.value).sort((a, b) => b.date.localeCompare(a.date)));
 
 // Changes a split's record. The main split gets one the first time it's renamed.

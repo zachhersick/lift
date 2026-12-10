@@ -61,7 +61,9 @@ for social features, AI-sharing consent and the legal pages.
 | `src/components/kit.tsx` | Shared page, card, row, sheet and motion primitives |
 | `src/components/ui/`, `src/components/kokonutui/` | Existing UI components styled for Lift |
 | `src/lib/model.js` | The public index of Lift's pure logic (shared with the server and tests): it re-exports by name from the modules below, so import from it, never from a module |
-| `src/lib/model/core.js`, `plates.js`, `workout.js`, `volume.js` | Records, splits and rotation, tracking types, history, PRs, progression, dates and `newer()`; plate math and warm-ups; supersets, focus steps and `splitDiff`; muscles, weekly sets, streaks and rings |
+| `src/lib/model/core.js`, `plates.js`, `workout.js`, `volume.js` | Records, splits, tracking types, history, PRs, progression, dates and `newer()`; plate math and warm-ups; supersets, focus steps and `splitDiff`; muscles, weekly sets, streaks and rings |
+| `src/lib/model/program.js` | Sessions per split day (`daySessions`), shared routines, training-day occurrences and the rotation (`programState`, `nextSplitDay`), `workoutFromSession` and `programSummary` |
+| `src/components/training-day.tsx` | A training day's session rows on Today, with the start/skip/later sheet |
 | `src/lib/model/nutrition.js`, `coach.js`, `analyzer.js`, `social.js` | Meals, micronutrients, weight trend, maintenance and targets; `coachingContext()` and `insights()`; `analyzeSplit()`/`applySplitEdit()`; units, `PRO_FEATURES`, badges, `profileSummary()`, leaderboard and name checks |
 | `src/lib/exercises.js` | Built-in exercise library, starter split templates, `MUSCLE_GROUPS`, `MUSCLES`, `EQUIPMENT` and `indexExercises()` (library plus stored overrides, used by the store, the Coach and the connector) |
 | `src/lib/timer.js`, `set-timer.js`, `format.js` | Rest and set timers, number and date formatting |
@@ -136,8 +138,8 @@ returns to the foreground, so keep in-progress work surviving a reload.
   `.js` extensions in Node-consumed modules. Keep pure logic in the matching
   `src/lib/model/` module and add each new public name to the list in
   `model.js` (a helper only siblings use stays out of it). Modules import
-  each other in one direction (core ← volume ← nutrition ← coach ← analyzer,
-  social); don't add a cycle.
+  each other in one direction (core ← program ← volume ← nutrition ← coach ←
+  analyzer, social); don't add a cycle.
 - Read signals through the existing `useValue` hook in React. Write records
   through the store's save/update/remove APIs so persistence and sync stay intact.
 - Reuse `kit.tsx`, UI components, theme tokens and existing motion patterns.
@@ -250,8 +252,30 @@ below for whatever area you touch.
   current split, and only the app sets it: the connector can add and edit splits
   but never make one current. Read splits through `listSplits()`, and use the
   store's `splitDays` or the server's `loadTrainingData()` for the current
-  split's days, never every `splitDay`. Rotation position comes from workouts
-  logged against a split's own day ids, so keep day ids stable when editing.
+  split's days, never every `splitDay`. Keep day ids stable when editing.
+- A split day holds sessions. Read them only through `daySessions(day,
+  routines)`: a day without `sessions` (every older day) is one session,
+  `MAIN_SESSION` ("main"), and that session always reads and writes
+  `day.exercises`, so older clients, the analyzer and `splitDiff` keep working
+  on it. Other sessions carry `exercises`, or a `routineId` naming a shared
+  `routine` record. Write a session's exercises through `saveSessionExercises`
+  in `actions.js`. Only `STRENGTH_CATEGORIES` sessions count toward muscle
+  volume (`strengthItems`, `countsForStrength`).
+- The rotation is `programState()`: a training-day `occurrence` record per go
+  through a day, opened by the first session started, skipped or finished.
+  Workouts carry `occurrenceId`, `sessionId` and the session `category`, and
+  whether a session is done is read from finished workouts, never counted, so
+  retries and a second device can't advance twice. Occurrence ids derive from
+  the previous occurrence and the day (`occurrenceId`), so devices starting
+  the same day write the same record. A day moves on once its required
+  sessions are done, skipped or put off ("later") and at least one session was
+  acted on, or when it's closed (Finish day). Finished workouts with a
+  `splitDayId` but no `occurrenceId` (older history) each count as a closed
+  occurrence, which keeps old rotations where they were. Workouts without a
+  `splitDayId` never touch the rotation. Entries copy their prescription
+  (`target`), so history keeps the plan it was done to. Merging stays
+  whole-record: two devices skipping different sessions of one day offline at
+  once keep only the newer skip.
 - People find each other by username (`lift_users.username`: unique, lowercase,
   `USERNAME`/`usernameProblem()` in `model.js`, set through `/api/account`).
   Friendships (`lift_friends`, keyed by the two emails) start as a request and

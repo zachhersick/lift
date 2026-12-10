@@ -4,8 +4,10 @@
 // "@/lib/model") rather than from a module directly. A helper a module shares
 // with a sibling but nobody else stays out of this list.
 //
-//   core       ids, records, splits and rotation, tracking types, history,
-//              PRs, progression, dates, new sets and workouts, sync merging
+//   core       ids, records, splits, tracking types, history, PRs,
+//              progression, dates, new sets and workouts, sync merging
+//   program    sessions per day, shared routines, training-day occurrences
+//              and the rotation, program summary
 //   plates     plate math, loadable weights, warm-up sets
 //   workout    supersets, focus steps, split vs. what you actually did
 //   volume     muscles and groups, weekly sets, streaks, rings, bodyweight average
@@ -27,8 +29,6 @@ export {
   finished,
   byNewest,
   byOldest,
-  nextSplitDay,
-  lastDoneAt,
   isWorking,
   exerciseInUse,
   workingSets,
@@ -59,6 +59,25 @@ export {
   dateKey,
   fromDateKey
 } from "./model/core.js";
+export {
+  MAIN_SESSION,
+  SESSION_CATEGORIES,
+  SESSION_LABELS,
+  STRENGTH_CATEGORIES,
+  countsForStrength,
+  daySessions,
+  storedSessions,
+  strengthItems,
+  hashText,
+  occurrenceId,
+  programState,
+  nextSplitDay,
+  lastDoneAt,
+  sessionWorkoutName,
+  workoutFromSession,
+  copySessions,
+  programSummary
+} from "./model/program.js";
 export {
   PLATES,
   BARS,

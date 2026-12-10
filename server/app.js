@@ -32,7 +32,7 @@ const NEXT_COOKIE = "lift_next";
 const NATIVE_COOKIE = "lift_native";
 const AUTHORIZE_PATH = "/api/oauth/authorize";
 
-export const KINDS = new Set(["exercise", "split", "splitDay", "workout", "bodyweight", "settings", "meal", "coachReview"]);
+export const KINDS = new Set(["exercise", "split", "splitDay", "routine", "occurrence", "workout", "bodyweight", "settings", "meal", "coachReview"]);
 // Why someone can be reported.
 const REPORT_REASONS = new Set(["name", "harassment", "spam", "other"]);
 const SYNC_LIMIT = 4_000_000;

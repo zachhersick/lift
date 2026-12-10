@@ -17,12 +17,12 @@ Format: plain text, no markdown headings, bold or tables. Open with one sentence
 // Everything the Coach reads, straight from the store. Only the current
 // split's days: the others aren't what you're training.
 export async function loadTrainingData(store) {
-  const [{ meal: meals, bodyweight: bodyweights, workout: workouts, exercise: exercises, splitDay: splitDays, split: splits }, settingsDoc] = await Promise.all([
-    store.listKinds(["meal", "bodyweight", "workout", "exercise", "splitDay", "split"]),
+  const [{ meal: meals, bodyweight: bodyweights, workout: workouts, exercise: exercises, splitDay: splitDays, split: splits, routine: routines, occurrence: occurrences }, settingsDoc] = await Promise.all([
+    store.listKinds(["meal", "bodyweight", "workout", "exercise", "splitDay", "split", "routine", "occurrence"]),
     store.get("settings")
   ]);
   const split = findCurrentSplit(splits, splitDays, settingsDoc || {});
-  return { meals, bodyweights, settings: settingsDoc || {}, timeZone: settingsDoc?.timeZone || "UTC", workouts, exerciseIndex: indexExercises(exercises), splitDays: split.days, splitName: split.name };
+  return { meals, bodyweights, settings: settingsDoc || {}, timeZone: settingsDoc?.timeZone || "UTC", workouts, exerciseIndex: indexExercises(exercises), splitDays: split.days, splitName: split.name, splitId: split.id, routines: routines || [], occurrences: occurrences || [] };
 }
 
 export async function writeReview({ store, apiKey, client = null, now = Date.now() }) {

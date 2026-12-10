@@ -8,6 +8,7 @@ import {
 } from "../src/lib/model.js";
 import { BUILT_IN, slug, TEMPLATES } from "../src/lib/exercises.js";
 import { findCurrentSplit, fromAssistant, listSplits, MAIN_SPLIT, MAIN_SPLIT_NAME, splitIdOf } from "../src/lib/model.js";
+import { copySessions, daySessions, MAIN_SESSION, newer, occurrenceId, programState, programSummary, storedSessions, strengthItems, workoutFromSession } from "../src/lib/model.js";
 
 const day = (id, position, extra = {}) => ({ id, kind: "splitDay", name: id, position, exercises: [], ...extra });
 const set = (weight, reps, extra = {}) => ({ id: `${weight}-${reps}-${Math.random()}`, weight, reps, type: "working", done: true, ...extra });
@@ -1073,4 +1074,289 @@ test("the exercise index puts stored records over the library, deleted ones incl
   assert.equal(index.get(bench.id).note, "Seat 4");
   assert.equal(index.get("x_mine").deleted, true);
   assert.equal(indexExercises().size, BUILT_IN.length);
+});
+
+// ---------- programs: sessions per day, occurrences, rotation ----------
+
+const ses = (id, extra = {}) => ({ id, name: id, category: "strength", required: true, ...extra });
+const PROGRAM = [
+  { id: "d1", kind: "splitDay", name: "Upper A", position: 0, exercises: [{ exerciseId: "b_bench-press", targetSets: 3, repMin: 6, repMax: 8, restSec: 150 }], sessions: [ses(MAIN_SESSION, { name: "Gym" }), ses("home1", { name: "Upper correctives", category: "corrective", routineId: "r_upper" })] },
+  { id: "d2", kind: "splitDay", name: "Lower A", position: 1, exercises: [{ exerciseId: "b_back-squat", targetSets: 3 }], sessions: [ses(MAIN_SESSION, { name: "Gym" }), ses("home2", { name: "Ankles", category: "corrective", exercises: [{ exerciseId: "x_balance", targetSets: 2, secMin: 30, secMax: 30 }] }), ses("bike", { name: "Bike", category: "cardio", required: false, minutes: 15, exercises: [] })] },
+  { id: "d3", kind: "splitDay", name: "Recovery", position: 2, rest: true, exercises: [], sessions: [ses("light", { name: "Light correctives", category: "corrective", required: false, routineId: "r_upper" })] }
+];
+const ROUTINES = [{ id: "r_upper", kind: "routine", name: "Upper correctives", category: "corrective", minutes: 25, exercises: [{ exerciseId: "x_wall-slide", targetSets: 2, repMin: 8, repMax: 10 }] }];
+
+// What the app's actions write, without the UI around them.
+function sim(days = PROGRAM, routines = ROUTINES) {
+  const records = new Map();
+  let clock = 1_000;
+  const all = (kind) => [...records.values()].filter((r) => r.kind === kind);
+  const state = () => programState({ days, workouts: all("workout"), occurrences: all("occurrence"), routines });
+  const put = (record) => records.set(record.id, { ...record, updatedAt: (clock += 1) });
+  const occ = (o, change = {}) => ({ id: o.id, kind: "occurrence", splitDayId: o.splitDayId, after: o.after, openedAt: clock, skipped: {}, later: {}, closedAt: null, ...(records.get(o.id) || {}), ...change });
+  return {
+    records, state, put,
+    tick: (ms = 60_000) => (clock += ms),
+    start(o, sessionId) {
+      const session = o.sessions.find((row) => row.session.id === sessionId).session;
+      if (!records.get(o.id)) put(occ(o));
+      const w = workoutFromSession(o.day, session, { occurrence: o.id, sessionCount: o.sessions.length, now: (clock += 1000) });
+      put(w);
+      return w;
+    },
+    finish(w) {
+      put({ ...records.get(w.id), finishedAt: (clock += 30 * 60_000), entries: w.entries.map((e) => ({ ...e, sets: e.sets.map((s) => ({ ...s, weight: 50, reps: 8, done: true })) })) });
+    },
+    complete(o, sessionId) {
+      const w = this.start(o, sessionId);
+      this.finish(w);
+      return w;
+    },
+    mark(o, sessionId, status) {
+      const base = occ(o);
+      put({ ...base, [status]: { ...(base[status] || {}), [sessionId]: clock } });
+    },
+    finishDay(o, reason = "finished") {
+      put(occ(o, { closedAt: (clock += 1), closeReason: reason }));
+    },
+    choose(dayId) {
+      const o = state().pick(dayId);
+      if (!records.get(o.id)) put(occ(o));
+      return o;
+    }
+  };
+}
+const statusOf = (o) => Object.fromEntries(o.sessions.map((row) => [row.session.id, row.status]));
+
+test("a legacy day is one main session, and old history keeps the rotation where it was", () => {
+  const days = [day("push", 0, { exercises: [{ exerciseId: "b_bench-press" }] }), day("pull", 1), day("rest", 2, { rest: true })];
+  const [main] = daySessions(days[0]);
+  assert.equal(main.id, MAIN_SESSION);
+  assert.equal(main.exercises.length, 1);
+  assert.deepEqual(daySessions(days[2]), [], "a legacy rest day has no sessions");
+  const workouts = [workout("a", 1, "push"), workout("b", 2, "pull")];
+  assert.equal(nextSplitDay(days, workouts).day.id, "rest");
+  const state = programState({ days, workouts });
+  assert.equal(state.current.virtual, true);
+  assert.equal(state.history.length, 2, "each old workout is one closed occurrence");
+  assert.ok(state.history.every((item) => item.resolved && item.legacy));
+  // A rest marker from the old app also counts as the day done.
+  workouts.push({ ...workout("c", 3, "rest"), rest: true, entries: [] });
+  assert.equal(nextSplitDay(days, workouts).day.id, "push");
+  assert.equal(previousSession(workouts, { ...workout("d", 5, "push"), sessionId: MAIN_SESSION })?.id, "a", "legacy workouts are the main session's history");
+});
+
+test("routines and stored sessions resolve, and the main session reads the day's exercises", () => {
+  const [gym, home] = daySessions(PROGRAM[0], ROUTINES);
+  assert.equal(gym.exercises[0].exerciseId, "b_bench-press");
+  assert.equal(home.exercises[0].exerciseId, "x_wall-slide", "a shared routine supplies the exercises");
+  assert.equal(home.minutes, 25);
+  const stored = storedSessions(daySessions(PROGRAM[1], ROUTINES));
+  assert.equal(stored[0].exercises, undefined, "the main session's exercises stay on the day");
+  assert.equal(stored[1].exercises.length, 1);
+  assert.equal(strengthItems(PROGRAM[1], ROUTINES).length, 1, "only strength sessions count toward volume");
+  const copies = copySessions(daySessions(PROGRAM[1], ROUTINES));
+  assert.equal(copies[0].id, MAIN_SESSION);
+  assert.notEqual(copies[1].id, "home2");
+});
+
+test("completing the gym session doesn't advance the day; the home session then does", () => {
+  const s = sim();
+  const day1 = s.state().current;
+  assert.equal(day1.splitDayId, "d1");
+  s.complete(day1, MAIN_SESSION);
+  let now = s.state().current;
+  assert.equal(now.splitDayId, "d1", "still on day 1");
+  assert.deepEqual(statusOf(now), { main: "done", home1: "remaining" });
+  s.complete(now, "home1");
+  now = s.state().current;
+  assert.equal(now.splitDayId, "d2");
+  assert.equal(now.virtual, true);
+  assert.deepEqual(statusOf(now), { main: "remaining", home2: "remaining", bike: "remaining" }, "a new day starts fresh");
+});
+
+test("sessions complete in any order, on one date or across several", () => {
+  const s = sim();
+  const day1 = s.state().current;
+  s.complete(day1, "home1");
+  assert.equal(s.state().current.splitDayId, "d1");
+  s.tick(3 * 86_400_000);
+  s.complete(s.state().current, MAIN_SESSION);
+  assert.equal(s.state().current.splitDayId, "d2", "a training day can span dates");
+  const day2 = s.state().current;
+  s.complete(day2, "home2");
+  s.complete(s.state().current, MAIN_SESSION);
+  const done = [...s.records.values()].filter((r) => r.kind === "workout" && r.occurrenceId === day2.id);
+  assert.equal(done.length, 2, "two workouts on the same date");
+  assert.equal(s.state().current.splitDayId, "d3");
+});
+
+test("optional sessions never block, required ones block until done or skipped", () => {
+  const s = sim();
+  s.complete(s.state().current, MAIN_SESSION);
+  s.complete(s.state().current, "home1");
+  const day2 = s.state().current;
+  s.complete(day2, MAIN_SESSION);
+  s.mark(s.state().current, "home2", "skipped");
+  const next = s.state().current;
+  assert.equal(next.splitDayId, "d3", "skipping the required home session finishes the day; the optional bike ride doesn't hold it");
+  const closed = s.state().history.find((item) => item.id === day2.id);
+  assert.deepEqual(statusOf(closed), { main: "done", home2: "skipped", bike: "remaining" });
+});
+
+test("skipping a home session doesn't skip the next gym workout", () => {
+  const s = sim();
+  const day1 = s.state().current;
+  s.mark(day1, "home1", "skipped");
+  const now = s.state().current;
+  assert.equal(now.id, day1.id, "the gym session is still to do");
+  assert.deepEqual(statusOf(now), { main: "remaining", home1: "skipped" });
+});
+
+test("an optional-only day waits for one session or Finish day", () => {
+  const s = sim();
+  for (const id of ["d1", "d2"]) {
+    const o = s.state().current;
+    assert.equal(o.splitDayId, id);
+    s.finishDay(o);
+  }
+  const day3 = s.state().current;
+  assert.equal(day3.splitDayId, "d3");
+  assert.equal(day3.resolved, false, "all-optional days don't complete themselves");
+  s.complete(day3, "light");
+  assert.equal(s.state().current.splitDayId, "d1", "one corrective session completes it");
+});
+
+test("Finish day ends a day with sessions left, and those stay readable", () => {
+  const s = sim();
+  const day1 = s.state().current;
+  s.complete(day1, MAIN_SESSION);
+  s.finishDay(s.state().current);
+  const state = s.state();
+  assert.equal(state.current.splitDayId, "d2");
+  const closed = state.history.find((item) => item.id === day1.id);
+  assert.equal(closed.closeReason, "finished");
+  assert.deepEqual(statusOf(closed), { main: "done", home1: "remaining" });
+});
+
+test("choosing another day keeps the earlier one as unfinished without moving the rotation", () => {
+  const s = sim();
+  const day1 = s.state().current;
+  s.complete(day1, MAIN_SESSION);
+  s.tick();
+  const day2 = s.choose("d2");
+  let state = s.state();
+  assert.equal(state.current.id, day2.id);
+  assert.deepEqual(state.unfinished.map((item) => item.id), [day1.id]);
+  // Logging the forgotten home session of day 1 now doesn't change where you are.
+  s.complete(state.unfinished[0], "home1");
+  state = s.state();
+  assert.equal(state.current.id, day2.id);
+  assert.equal(state.unfinished.length, 0);
+  assert.equal(s.choose("d2").id, day2.id, "choosing the day you're on is the same occurrence");
+});
+
+test("later puts a session off without blocking, and it stays listed", () => {
+  const s = sim();
+  const day1 = s.state().current;
+  s.complete(day1, MAIN_SESSION);
+  s.mark(s.state().current, "home1", "later");
+  const state = s.state();
+  assert.equal(state.current.splitDayId, "d2");
+  const earlier = state.history.find((item) => item.id === day1.id);
+  assert.equal(earlier.sessions[1].status, "later");
+  assert.equal(earlier.remaining.length, 1);
+  assert.deepEqual(state.unfinished.map((item) => item.id), [day1.id], "it stays listed under Unfinished");
+  s.complete(earlier, "home1");
+  assert.equal(s.state().unfinished.length, 0, "until it's done");
+  assert.equal(s.state().current.splitDayId, "d2");
+});
+
+test("repeated occurrences of a day keep their own completion", () => {
+  const days = [PROGRAM[0]];
+  const s = sim(days);
+  const first = s.state().current;
+  s.complete(first, MAIN_SESSION);
+  s.complete(s.state().current, "home1");
+  const second = s.state().current;
+  assert.equal(second.splitDayId, "d1");
+  assert.notEqual(second.id, first.id);
+  assert.deepEqual(statusOf(second), { main: "remaining", home1: "remaining" });
+});
+
+test("an ad hoc workout doesn't touch the rotation", () => {
+  const s = sim();
+  const before = s.state().current.id;
+  s.put({ ...workoutFromDay(null, { now: 5 }), finishedAt: 10 });
+  assert.equal(s.state().current.id, before);
+});
+
+test("retries, double taps and a second device can't complete a day twice", () => {
+  const s = sim();
+  const day1 = s.state().current;
+  const phone = programState({ days: PROGRAM, routines: ROUTINES });
+  assert.equal(phone.current.id, day1.id, "the next occurrence's id is the same on every device");
+  assert.equal(occurrenceId("start", "d1"), day1.id);
+  s.complete(day1, MAIN_SESSION);
+  s.complete(s.state().current, MAIN_SESSION);
+  const state = s.state();
+  assert.equal(state.current.id, day1.id, "doing the gym session twice still leaves the home one");
+  s.complete(state.current, "home1");
+  s.complete(s.state().history.find((item) => item.id === day1.id), "home1");
+  assert.equal(s.state().current.splitDayId, "d2", "one day forward, not two");
+  // Two copies of the occurrence, the older without the skip: newest wins, both stay valid.
+  const record = s.records.get(day1.id);
+  assert.equal(newer(record, { ...record, updatedAt: record.updatedAt - 1, skipped: {} }), record);
+});
+
+test("changing the active split keeps each split's place", () => {
+  const other = [day("o1", 0, { splitId: "split_b" }), day("o2", 1, { splitId: "split_b" })];
+  const s = sim();
+  s.complete(s.state().current, MAIN_SESSION);
+  s.complete(s.state().current, "home1");
+  const workouts = [...s.records.values()].filter((r) => r.kind === "workout");
+  const occurrences = [...s.records.values()].filter((r) => r.kind === "occurrence");
+  assert.equal(programState({ days: other, workouts, occurrences }).current.splitDayId, "o1", "the other split hasn't moved");
+  assert.equal(programState({ days: PROGRAM, workouts, occurrences, routines: ROUTINES }).current.splitDayId, "d2");
+});
+
+test("workouts keep the prescription they were done to after the split or routine changes", () => {
+  const s = sim();
+  const w = s.complete(s.state().current, "home1");
+  const logged = s.records.get(w.id);
+  assert.equal(logged.category, "corrective");
+  assert.equal(logged.sessionId, "home1");
+  assert.equal(logged.routineId, "r_upper");
+  assert.equal(logged.name, "Upper A · Upper correctives");
+  assert.equal(logged.entries[0].repMin, 8);
+  ROUTINES[0].exercises[0].repMin = 12;
+  assert.equal(logged.entries[0].repMin, 8, "history keeps its own copy");
+  ROUTINES[0].exercises[0].repMin = 8;
+  const timed = workoutFromSession(PROGRAM[1], daySessions(PROGRAM[1])[1]);
+  assert.deepEqual(timed.entries[0].target, { secMin: 30, secMax: 30 }, "extra prescription fields travel with the entry");
+});
+
+test("corrective sessions don't count toward muscle volume", async () => {
+  const { indexExercises } = await import("../src/lib/exercises.js");
+  const index = indexExercises([{ id: "x_wall-slide", kind: "exercise", name: "Serratus wall slide", muscle: "forearms", track: "strength" }]);
+  const s = sim();
+  s.complete(s.state().current, "home1");
+  s.complete(s.state().current, MAIN_SESSION);
+  const workouts = [...s.records.values()].filter((r) => r.kind === "workout");
+  const sets = muscleSets(workouts, index);
+  assert.equal(sets.find((row) => row.muscle === "forearms"), undefined, "the corrective workout adds nothing");
+  assert.equal(sets.find((row) => row.muscle === "chest").sets, 3);
+  const planned = splitWeeklySets(PROGRAM, index, ROUTINES);
+  assert.equal(planned.has("forearms"), false, "nor does the shared corrective routine in the plan");
+  assert.equal(planned.get("chest"), 3 * 7 / 3);
+});
+
+test("the program summary counts days, session kinds and time", () => {
+  const summary = programSummary(PROGRAM, ROUTINES);
+  assert.equal(summary.days, 3);
+  assert.equal(summary.sessions, 6);
+  assert.equal(summary.strengthSessions, 2);
+  assert.equal(summary.correctiveSessions, 3);
+  assert.equal(summary.minutes, 25 + 15 + 25);
+  assert.equal(summary.minutesPerWeek, Math.round(25 * 7 / 3));
 });
