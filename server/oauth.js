@@ -146,21 +146,29 @@ export function redirectWith(request, params) {
   return url.toString();
 }
 
+// What the approval page grants, by version. 2 adds reading logged workouts
+// and training-day progress, shared routines and assessments (see
+// PROGRAM_TOOLS in mcp.js). Connections approved under an older page keep
+// what they agreed to until they reconnect.
+export const GRANT = 2;
+
 export function issueCode(request, user, config) {
-  return seal("code", { c: sha256(request.clientId), r: request.redirectUri, ch: request.challenge, sub: String(user.sub), a: assistantOf(request.redirectUri), j: b64url(randomBytes(12)) }, config.sessionSecret, { ttl: CODE_TTL });
+  return seal("code", { c: sha256(request.clientId), r: request.redirectUri, ch: request.challenge, sub: String(user.sub), a: assistantOf(request.redirectUri), g: GRANT, j: b64url(randomBytes(12)) }, config.sessionSecret, { ttl: CODE_TTL });
 }
 
 // `t` is when the connection was made, carried through refreshes, so a
 // connection from before an account was deleted stops working. `a` is the
-// assistant approved. Connections approved before the split tools existed have
-// none, and keep what they agreed to until they reconnect (see mcp.js).
-function tokenPair(sub, clientHash, assistant, config, oauth, now, since = now) {
+// assistant approved and `g` the grant version. Connections approved before
+// the split tools existed have no `a`, and ones from before the program tools
+// no `g`; both keep what they agreed to until they reconnect (see mcp.js).
+function tokenPair(sub, clientHash, assistant, grant, config, oauth, now, since = now) {
   const refreshId = b64url(randomBytes(12));
+  const g = grant || undefined;
   return {
-    access_token: seal("access", { sub, c: clientHash, v: oauth.tokenVersion, t: since, a: assistant }, config.sessionSecret, { ttl: ACCESS_TTL, now }),
+    access_token: seal("access", { sub, c: clientHash, v: oauth.tokenVersion, t: since, a: assistant, g }, config.sessionSecret, { ttl: ACCESS_TTL, now }),
     token_type: "Bearer",
     expires_in: ACCESS_TTL / 1000,
-    refresh_token: seal("refresh", { sub, c: clientHash, v: oauth.tokenVersion, j: refreshId, t: since, a: assistant }, config.sessionSecret, { ttl: REFRESH_TTL, now }),
+    refresh_token: seal("refresh", { sub, c: clientHash, v: oauth.tokenVersion, j: refreshId, t: since, a: assistant, g }, config.sessionSecret, { ttl: REFRESH_TTL, now }),
     scope: SCOPE
   };
 }
@@ -179,13 +187,13 @@ export async function exchangeToken(body, { config, oauth, store, allowed, now =
     if (!body.code_verifier || !safeEqual(sha256(String(body.code_verifier)), code.ch)) throw grantError("invalid_grant", "PKCE verification failed.");
     if (!(await allowed(code.sub, now))) throw grantError("invalid_grant", "That account isn't allowed.");
     if (!(await store.claim(`code:${code.j}`, code.exp, now))) throw grantError("invalid_grant", "The code was already used.");
-    return tokenPair(code.sub, code.c, code.a, config, oauth, now);
+    return tokenPair(code.sub, code.c, code.a, code.g, config, oauth, now);
   }
   if (body.grant_type === "refresh_token") {
     const token = unseal("refresh", body.refresh_token, config.sessionSecret, now);
     if (!token || token.v !== oauth.tokenVersion || (clientHash && token.c !== clientHash) || !(await allowed(token.sub, token.t))) throw grantError("invalid_grant", "Sign in again.");
     if (!(await store.claim(`refresh:${token.j}`, token.exp, now))) throw grantError("invalid_grant", "That refresh token was already used.");
-    return tokenPair(token.sub, token.c, token.a, config, oauth, now, token.t);
+    return tokenPair(token.sub, token.c, token.a, token.g, config, oauth, now, token.t);
   }
   throw grantError("unsupported_grant_type");
 }
@@ -230,8 +238,8 @@ export function consentPage({ request, login, error }) {
     ? `<h1>Can't connect</h1><p>${escape(error)}</p>`
     : `<h1>Connect ${escape(request.clientName)} to Lift?</h1>
 <p>Signed in as <b>${escape(login)}</b>. ${escape(request.clientName)} will be able to:</p>
-<ul><li>Log, change and delete meals</li><li>Read your nutrition targets and daily totals</li><li>Read a summary of your training, bodyweight and progress</li><li>Read your splits and exercises, add new splits and exercises, and edit any split, including your current one</li></ul>
-<p class="muted">It can't see or change your logged workouts, and a new split waits in the Split tab until you make it current. Disconnect any time in your assistant's settings.</p>
+<ul><li>Log, change and delete meals</li><li>Read your nutrition targets and daily totals</li><li>Read a summary of your training, bodyweight and progress</li><li>Read your logged workouts and where you are in your current training day</li><li>Read your splits and exercises, add new splits, sessions, routines and exercises, and edit any split, including your current one</li><li>Read, add and correct your assessments (measurements such as range of motion or balance time)</li></ul>
+<p class="muted">It can't log, change or delete workouts, or mark a session done or skipped, and a new split waits in the Split tab until you make it current. Disconnect any time in your assistant's settings.</p>
 ${destination}
 <form method="post" action="/api/oauth/authorize">${hidden}<input type="hidden" name="response_type" value="code">
 <button name="decision" value="allow">Allow</button><button name="decision" value="deny" class="secondary">Cancel</button></form>`;

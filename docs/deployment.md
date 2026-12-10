@@ -109,11 +109,14 @@ The connector reads and writes only the account that approved it. The tools:
 | `delete_meal` | Removes a meal logged by mistake. |
 | `get_day` | A day's meals and totals against your targets, what's left, and micronutrients against Daily Values. |
 | `get_coaching_context` | Weekly calories and protein, training volume, bodyweight trend against your goal, measured maintenance, your main lifts' e1RM progress and stalls, and your current split with its next day. |
-| `get_splits` | Every split with its days and exercises, which one is current, and the next day in its rotation. |
-| `get_exercises` | The exercise library and your own, with ids, muscles, equipment and tracking type. |
-| `create_exercise` | Adds an exercise a split needs that isn't in the library. |
-| `create_split` | Creates a named split. It waits in the Split tab and never becomes current by itself; a repeated `ref` doesn't create a second one. |
-| `update_split` | Renames a split or replaces its days, including the current split's, keeping the rotation place of days it keeps. |
+| `get_splits` | Every split with its days, each day's sessions and their exercises and prescriptions, the shared routines, which split is current, and the next day in its rotation. |
+| `get_exercises` | The exercise library and your own, with ids, muscles, equipment, tracking type, kind (strength, corrective, mobility…) and sides. |
+| `create_exercise` | Adds an exercise a split needs that isn't in the library, including corrective, mobility, timed, distance and unilateral exercises. |
+| `create_split` | Creates a whole program in one call: days, several sessions per day (required or optional), shared routines, new exercises and full prescriptions. All or nothing. It waits in the Split tab and never becomes current by itself; a repeated `ref` doesn't create a second one. |
+| `update_split` | Renames a split or replaces its days and sessions, including the current split's, keeping the rotation place of days and the history of sessions it keeps. Older single-list calls still work and change only a day's main session. |
+| `save_routine` | Creates or updates a shared routine (a session several days use). |
+| `get_current_training_day` | The training day you're on, each session's status (done, in progress, skipped, later, remaining) and time, and earlier unfinished days. Read only. |
+| `get_training_history` | Your logged workouts, with each session, category and completed sets (per side, RIR, discomfort and notes). Read only. |
 
 Meals are dated in your time zone (the app tells the server which one). Everything reaches the phone on its next sync, which also runs whenever you open Fuel or Split.
 
@@ -123,8 +126,9 @@ How the connection is secured:
 - Both are signed with `SESSION_SECRET` and bound to your account, and every code and refresh token works only once. PKCE with S256 is required.
 - Redirects go only to allowed hosts. Local addresses, for Claude Code, may use any port.
 - Removing someone from the invite list cuts off their connector too.
-- The connector can read and change meals, read summaries, and read and edit splits and exercises. It can't see or change your logged workouts, and it can't choose your current split.
+- The connector can read and change meals, read summaries, read and edit splits, routines and exercises, and read your logged workouts and where you are in your current training day. It can't log, change, complete or skip workouts or sessions, and it can't choose your current split.
 - A ChatGPT connection approved before the split tools existed keeps only the meal and summary tools until you remove the connector and add it again, which shows the new permissions.
+- Tokens carry the approval-page version they were granted (`g`). A connection approved before training history and assessments (grant 2) keeps its older tools; removing the connector and adding it again shows the new approval page and grants them. No variable needs to change: don't bump `MCP_TOKEN_VERSION` for this, which would disconnect everyone.
 
 ## The iOS app
 

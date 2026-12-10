@@ -168,7 +168,9 @@ below for whatever area you touch.
   `createMcp()` (`server/mcp.js`), using `store` (already owner-scoped) and
   `toolError` for bad input. If it widens access, list it in the approval
   page in `server/oauth.js` and gate it like `SPLIT_TOOLS`, so connections
-  that approved less don't get it. Never touch logged workouts. Records it
+  that approved less don't get it (`PROGRAM_TOOLS` need grant 2, `g` on the
+  token, `GRANT` in `oauth.js`; a newer page needs the next grant). Never
+  write logged workouts or occurrences. Records it
   writes need the app's format and `source` set to the assistant. Tests: call
   it through `/api/mcp` in `tests/app.test.js`, including a missing-approval
   case if gated.
@@ -245,7 +247,14 @@ below for whatever area you touch.
   Tokens carry the approved assistant (`a`). One without it predates the split
   tools and keeps only the meal and summary tools until reconnected. When adding
   a tool that widens access, keep the approval page in step and don't give it to
-  connections that approved less. Tools must not read or write logged workouts.
+  connections that approved less. Tokens also carry the grant version (`g`):
+  grant 2 adds reading logged workouts and the current training day, shared
+  routines and assessments (`PROGRAM_TOOLS`). Tools may read logged workouts
+  (`get_training_history`) only under grant 2, and never write workouts or
+  occurrences, so an assistant can't complete, skip or log anything. Program
+  writes (`create_split`) validate everything before one `writeAll`, so a
+  failure leaves nothing half made, and ref-derived ids (`fromRef`) make
+  retries idempotent.
 - Splits are `split` records plus `splitDay` records with a `splitId`. A day
   without one belongs to `MAIN_SPLIT`, which has no record until renamed, so
   older accounts and backups work unchanged. `settings.currentSplit` picks the
