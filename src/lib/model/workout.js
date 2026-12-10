@@ -68,12 +68,19 @@ export function nextInSuperset(entries, index) {
 export function splitDiff(day, workout, nameOf = (id) => id) {
   const before = day?.exercises || [];
   const entries = (workout?.entries || []).filter((entry) => entry.sets?.some((set) => set.type !== "warmup"));
+  // A unilateral exercise's left and right rows are one target set.
+  const planned = (entry) => {
+    const sets = entry.sets.filter((set) => set.type !== "warmup");
+    if (!sets.some((set) => set.side)) return sets.length;
+    const of = (side) => sets.filter((set) => set.side === side).length;
+    return Math.max(of("L"), of("R"), 1);
+  };
   const after = entries.map((entry) => {
     const existing = before.find((item) => item.exerciseId === entry.exerciseId) || {};
     return {
       ...existing,
       exerciseId: entry.exerciseId,
-      targetSets: entry.sets.filter((set) => set.type !== "warmup").length,
+      targetSets: planned(entry),
       repMin: existing.repMin ?? entry.repMin ?? 8,
       repMax: existing.repMax ?? entry.repMax ?? 12,
       restSec: existing.restSec ?? entry.restSec ?? 120,

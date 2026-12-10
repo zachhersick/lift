@@ -18,7 +18,7 @@ import { ask, choose } from "@/lib/dialogs";
 import { haptic } from "@/lib/haptics.js";
 import { closePad, openPad, pad } from "@/lib/keypad.js";
 import {
-  dateKey, daySessions, MAIN_SESSION, exerciseHistory, fromDateKey, isPersonalRecord, newEntry, newSet, nextInSuperset, personalRecords, placeholderFor,
+  dateKey, daySessions, MAIN_SESSION, sidesOf, exerciseHistory, fromDateKey, isPersonalRecord, newEntry, newSet, nextInSuperset, personalRecords, placeholderFor,
   previousEntry, splitDiff, stepProgress, suggestion, supersetLabels, uid, warmupSets, workoutSteps, workoutVolume, FIELDS, trackOf, cardioSeconds
 } from "@/lib/model.js";
 import { notify } from "@/lib/notify";
@@ -540,7 +540,8 @@ function ExerciseCard({ workout, entry, index, label, live, change, onTitle }: {
   const hint = suggestion(previous?.entry, { repMin: entry.repMin, repMax: entry.repMax }, s.step, track, format.speedUnit(s.unit));
   const sided = entry.sets.some((set: any) => set.side);
   const sideHints = sided ? { L: setHint(entry, { side: "L" }, previous, track, s), R: setHint(entry, { side: "R" }, previous, track, s) } : null;
-  const hintFor = (set: any) => (set.side && sideHints ? (sideHints as any)[set.side] : hint);
+  // Per side once last time had sides; until then the whole exercise's hint.
+  const hintFor = (set: any) => (set.side && sideHints && ((sideHints as any).L || (sideHints as any).R) ? (sideHints as any)[set.side] : hint);
   const [planOpen, setPlanOpen] = useState(false);
   const plan = planLines(entry, exercise);
 
@@ -577,8 +578,12 @@ function ExerciseCard({ workout, entry, index, label, live, change, onTitle }: {
       if (!sides.length) return void t.sets.push({ ...newSet(warm ? "working" : above?.type || "working"), ...copy(above) });
       const order = sides.length > 1 ? (t.sets.find((set: any) => set.side)?.side === "R" ? ["R", "L"] : ["L", "R"]) : sides;
       for (const side of order) {
-        const last = [...t.sets].reverse().find((set: any) => set.side === side);
-        t.sets.push({ ...newSet(warm ? "working" : last?.type || "working"), ...copy(last), side });
+        const at = t.sets.map((set: any) => set.side).lastIndexOf(side);
+        const last = t.sets[at];
+        const row = { ...newSet(warm ? "working" : last?.type || "working"), ...copy(last), side };
+        // One side's sets then the other's: keep each side together.
+        if (sidesOf(exercise) === "sequential") t.sets.splice(at + 1, 0, row);
+        else t.sets.push(row);
       }
     });
 
@@ -604,7 +609,7 @@ function ExerciseCard({ workout, entry, index, label, live, change, onTitle }: {
 
   const addWarmups = () => {
     const firstWorking = entry.sets.findIndex((set: any) => set.type !== "warmup");
-    const ph = firstWorking >= 0 ? placeholderFor(entry, firstWorking, previous?.entry, hint) : ({} as any);
+    const ph = firstWorking >= 0 ? placeholderFor(entry, firstWorking, previous?.entry, hintFor(entry.sets[firstWorking])) : ({} as any);
     const working = (firstWorking >= 0 ? entry.sets[firstWorking].weight : null) ?? ph.weight ?? hint?.weight;
     const sets = warmupSets(working, { equipment: exercise.equipment, bar: s.barWeight, plates: s.plates, step: s.step });
     if (!sets.length) return notify(working ? "Too light for warm-ups" : "Enter a working weight first", { status: "error" });
@@ -746,7 +751,7 @@ function ExerciseCard({ workout, entry, index, label, live, change, onTitle }: {
                 const active = target?.setId === set.id && target.field === name;
                 const typing = active && !target.fresh;
                 const value = typing ? (name === "seconds" ? format.digitsAsClock(target.text) : target.text) : set[name] != null ? show(name, set[name]) : null;
-                const LABELS: Record<string, string> = { weight: "Weight", reps: "Reps", incline: "Incline", speed: "Speed", seconds: "Time" };
+                const LABELS: Record<string, string> = { weight: "Weight", reps: "Reps", incline: "Incline", speed: "Speed", seconds: "Time", meters: "Distance" };
                 return (
                   <button
                     aria-label={`${LABELS[name]}, set ${setIndex + 1}`}

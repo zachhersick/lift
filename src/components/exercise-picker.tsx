@@ -231,7 +231,13 @@ function ExerciseFields({ value, onChange, trackLocked, autoFocus, nameLocked }:
       <Section footer={trackLocked ? `Fixed once sets are logged: your past sets were recorded as ${trackLocked.toLowerCase()}. Make a new exercise to log it another way.` : TRACK_HELP[value.track]} title="Logged as">
         <div className="flex flex-wrap gap-2">
           {TRACKS.map((t: string) => (
-            <Chip className={trackLocked && value.track !== t ? "pointer-events-none opacity-40" : undefined} key={t} on={value.track === t} onClick={() => !trackLocked && set({ track: t })}>
+            <Chip
+              className={trackLocked && value.track !== t ? "pointer-events-none opacity-40" : undefined}
+              key={t}
+              on={value.track === t}
+              // Strength and cardio follow the track unless another kind was picked.
+              onClick={() => !trackLocked && set({ track: t, ...(["strength", "cardio"].includes(value.category) ? { category: t === "cardio" ? "cardio" : "strength" } : {}) })}
+            >
               {TRACK_NAME[t]}
             </Chip>
           ))}

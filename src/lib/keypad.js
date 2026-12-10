@@ -107,10 +107,11 @@ export function next() {
   const at = fields.indexOf(target.field);
   if (at >= 0 && at < fields.length - 1) return go(entry, set, fields[at + 1]);
   const after = entry.sets.slice(setIndex + 1).find((s) => !s.done);
-  if (after) return go(entry, after, fields[0]);
+  if (after && fields.length) return go(entry, after, fields[0]);
+  // Exercises with nothing to type (check sets) are skipped.
   for (const other of workout.entries.slice(entryIndex + 1)) {
     const open = other.sets.find((s) => !s.done);
-    if (open) return go(other, open, fieldsFor(other)[0]);
+    if (open && fieldsFor(other).length) return go(other, open, fieldsFor(other)[0]);
   }
   closePad();
 }

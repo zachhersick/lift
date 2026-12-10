@@ -174,6 +174,8 @@ export function exerciseHistory(workouts, exerciseId, { excludeId = null, before
         seconds: sets.reduce((sum, set) => sum + setSeconds(set), 0),
         longest: Math.max(...sets.map(setSeconds)),
         distance: sets.reduce((sum, set) => sum + setDistance(set), 0),
+        farthest: Math.max(...sets.map(setDistance)),
+        topLoad: Math.max(...sets.map((set) => Number(set.weight) || 0)),
         topSpeed: Math.max(...sets.map((set) => Number(set.speed) || 0)),
         maxIncline: Math.max(...sets.map((set) => Number(set.incline) || 0)),
         maxReps: Math.max(...sets.map((set) => Number(set.reps) || 0))
@@ -188,9 +190,10 @@ export function exerciseHistory(workouts, exerciseId, { excludeId = null, before
 }
 
 export function personalRecords(history) {
-  const records = { weight: null, e1rm: null, volume: null, reps: null, repsAtWeight: new Map(), longest: null, session: null, distance: null, speed: null, incline: null };
+  const records = { weight: null, e1rm: null, volume: null, reps: null, repsAtWeight: new Map(), longest: null, session: null, distance: null, farthest: null, speed: null, incline: null };
   for (const point of history) {
     if (point.distance > 0 && (!records.distance || point.distance > records.distance.value)) records.distance = { value: point.distance, date: point.date };
+    if (point.farthest > 0 && (!records.farthest || point.farthest > records.farthest.value)) records.farthest = { value: point.farthest, date: point.date };
     if (point.seconds > 0 || point.distance > 0) {
       if (point.seconds > 0 && (!records.longest || point.longest > records.longest.seconds)) records.longest = { seconds: point.longest, date: point.date };
       if (point.seconds > 0 && (!records.session || point.seconds > records.session.seconds)) records.session = { seconds: point.seconds, date: point.date };
@@ -219,7 +222,8 @@ export function isPersonalRecord(set, priorRecords, track = "strength") {
   if (!isWorking(set)) return false;
   if (track === "check") return false;
   if (track === "distance") {
-    if (setDistance(set) > 0) return Boolean(priorRecords?.distance) && setDistance(set) > priorRecords.distance.value;
+    // One set against the farthest single set, not a whole session's total.
+    if (setDistance(set) > 0) return Boolean(priorRecords?.farthest) && setDistance(set) > priorRecords.farthest.value;
     return Boolean(priorRecords?.longest) && setSeconds(set) > priorRecords.longest.seconds;
   }
   if (track !== "strength") {
@@ -290,7 +294,10 @@ export function placeholderFor(entry, setIndex, previous, hint) {
   const like = (item) => (item.type || "working") === type && (item.side || null) === side;
   const typeIndex = entry.sets.slice(0, setIndex).filter(like).length;
   const done = previous?.sets?.filter((item) => item.done) || [];
-  const sameType = done.filter(like);
+  // Last time without sides (the exercise just became unilateral): both sides
+  // line up with last time's sets of that type.
+  const sidedBefore = done.some((item) => item.side);
+  const sameType = side && !sidedBefore ? done.filter((item) => (item.type || "working") === type) : done.filter(like);
   const prev = sameType[Math.min(typeIndex, sameType.length - 1)] || (type === "warmup" || side ? null : done[Math.min(setIndex, done.length - 1)]) || null;
   const out = (() => {
     if (hint?.kind === "up" && type !== "warmup") return { weight: hint.weight, reps: hint.reps, incline: null, speed: null, seconds: null, meters: null, prev };

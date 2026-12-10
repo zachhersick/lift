@@ -43,7 +43,7 @@ export function completeSet(workoutId, entryId, setId, patch = {}) {
   if (!set) return { ok: false };
   const s = settings.value;
   const { exercise, track, previous, prior, hint } = setContext(workout, entry);
-  const ph = placeholderFor(entry, setIndex, previous?.entry, set.side ? setHint(entry, set, previous, track, s) : hint);
+  const ph = placeholderFor(entry, setIndex, previous?.entry, (set.side && setHint(entry, set, previous, track, s)) || hint);
 
   const merged = { ...set, ...patch };
   for (const field of FIELDS[track]) {

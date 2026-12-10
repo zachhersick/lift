@@ -1497,6 +1497,22 @@ test("corrective, mobility and balance work stays out of hypertrophy, strength a
   assert.equal(profileSummary({ workouts: [gym, home], exerciseIndex: index, now }).totalSessions, 1);
 });
 
+test("review fixes: unilateral plans keep their set count, distance PRs are per set, sides start from bilateral history", () => {
+  const sided = (side) => ({ ...set(30, 8), side });
+  const workoutSided = { entries: [entry(press.id, [sided("L"), sided("R"), sided("L"), sided("R"), sided("L"), sided("R")])] };
+  const diff = splitDiff({ exercises: [{ exerciseId: press.id, targetSets: 3 }] }, workoutSided);
+  assert.equal(diff.exercises[0].targetSets, 3, "LRLRLR is 3 sets, not 6");
+  assert.deepEqual(diff.changes, []);
+  const carry = "x_carry";
+  const lastTime = exerciseHistory([workout("c", 1, null, [entry(carry, [40, 40, 40, 40].map((m) => ({ ...set(20, null), meters: m })))])], carry);
+  assert.equal(isPersonalRecord({ meters: 60, weight: 20, done: true, type: "working" }, personalRecords(lastTime), "distance"), true, "60 m beats a 40 m set, whatever the session total");
+  const bilateral = entry(press.id, [set(30, 8), set(30, 7)]);
+  const now = newEntry(press.id, { targetSets: 2 }, 90, press);
+  assert.equal(placeholderFor(now, 0, bilateral).weight, 30);
+  assert.equal(placeholderFor(now, 1, bilateral).weight, 30, "both sides start from last time's bilateral set");
+  assert.equal(placeholderFor(now, 3, bilateral).reps, 7);
+});
+
 test("old workouts and exercises keep their history, PRs and volume", () => {
   const bench = BUILT_IN.find((x) => x.name === "Bench Press");
   const index = new Map([[bench.id, bench]]);

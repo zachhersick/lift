@@ -210,6 +210,14 @@ export function ExerciseDetail({ id }: { id: string }) {
           { id: "speed", title: "Speed", content: chart("Top speed", format.speedUnit(s.unit), (p) => p.topSpeed, 1) },
           { id: "incline", title: "Incline", content: chart("Steepest incline", "%", (p) => p.maxIncline, 1) }
         ]
+      : track === "distance"
+        ? [
+            { id: "farthest", title: "Farthest", content: chart("Farthest set", "m", (p) => p.farthest) },
+            { id: "load", title: "Load", content: chart("Heaviest load", s.unit, (p) => p.topLoad) },
+            { id: "time", title: "Time", content: chart("Longest set", "sec", (p) => p.longest) }
+          ]
+      : track === "check"
+        ? [{ id: "sets", title: "Sets", content: chart("Sets done", "sets", (p) => p.sets.length) }]
       : track === "timed"
         ? [
             { id: "longest", title: "Longest", content: chart("Longest set", "sec", (p) => p.longest) },
@@ -266,6 +274,18 @@ export function ExerciseDetail({ id }: { id: string }) {
                     { label: "Fastest", value: format.weight(records.speed?.value || 0), unit: format.speedUnit(s.unit), sub: records.speed ? format.shortDate(records.speed.date) : "" },
                     { label: "Steepest", value: format.weight(records.incline?.value || 0), unit: "%", sub: records.incline ? format.shortDate(records.incline.date) : "" }
                   ]
+                : track === "distance"
+                  ? [
+                      { label: "Farthest", value: format.weight((records as any).farthest?.value || 0), unit: "m", sub: (records as any).farthest ? format.shortDate((records as any).farthest.date) : "" },
+                      { label: "Heaviest", value: format.weight(Math.max(0, ...history.map((p) => p.topLoad))), unit: s.unit },
+                      { label: "Sessions", value: history.length }
+                    ]
+                : track === "check"
+                  ? [
+                      { label: "Sessions", value: history.length },
+                      { label: "Sets", value: history.reduce((sum, p) => sum + p.sets.length, 0) },
+                      { label: "Last done", value: format.shortDate(history[history.length - 1].date) }
+                    ]
                 : track === "timed"
                   ? [
                       { label: "Longest set", value: format.clock(records.longest?.seconds || 0), sub: records.longest ? format.shortDate(records.longest.date) : "" },
