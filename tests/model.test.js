@@ -8,7 +8,7 @@ import {
 } from "../src/lib/model.js";
 import { BUILT_IN, slug, TEMPLATES } from "../src/lib/exercises.js";
 import { findCurrentSplit, fromAssistant, listSplits, MAIN_SPLIT, MAIN_SPLIT_NAME, splitIdOf } from "../src/lib/model.js";
-import { copySessions, daySessions, MAIN_SESSION, newer, occurrenceId, programState, programSummary, storedSessions, strengthItems, workoutFromSession } from "../src/lib/model.js";
+import { copySessions, daySessions, MAIN_SESSION, newer, occurrenceId, occurrencePlan, programState, programSummary, storedSessions, strengthItems, workoutFromSession } from "../src/lib/model.js";
 
 const day = (id, position, extra = {}) => ({ id, kind: "splitDay", name: id, position, exercises: [], ...extra });
 const set = (weight, reps, extra = {}) => ({ id: `${weight}-${reps}-${Math.random()}`, weight, reps, type: "working", done: true, ...extra });
@@ -1093,7 +1093,7 @@ function sim(days = PROGRAM, routines = ROUTINES) {
   const all = (kind) => [...records.values()].filter((r) => r.kind === kind);
   const state = () => programState({ days, workouts: all("workout"), occurrences: all("occurrence"), routines });
   const put = (record) => records.set(record.id, { ...record, updatedAt: (clock += 1) });
-  const occ = (o, change = {}) => ({ id: o.id, kind: "occurrence", splitDayId: o.splitDayId, after: o.after, openedAt: clock, skipped: {}, later: {}, closedAt: null, ...(records.get(o.id) || {}), ...change });
+  const occ = (o, change = {}) => ({ id: o.id, kind: "occurrence", splitDayId: o.splitDayId, after: o.after, openedAt: clock, plan: occurrencePlan(o.sessions), skipped: {}, later: {}, closedAt: null, ...(records.get(o.id) || {}), ...change });
   return {
     records, state, put,
     tick: (ms = 60_000) => (clock += ms),
@@ -1349,6 +1349,58 @@ test("corrective sessions don't count toward muscle volume", async () => {
   const planned = splitWeeklySets(PROGRAM, index, ROUTINES);
   assert.equal(planned.has("forearms"), false, "nor does the shared corrective routine in the plan");
   assert.equal(planned.get("chest"), 3 * 7 / 3);
+});
+
+test("editing a day's sessions later doesn't reopen days already done", () => {
+  const days = structuredClone(PROGRAM);
+  const s = sim(days);
+  const first = s.state().current;
+  s.complete(first, MAIN_SESSION);
+  s.complete(s.state().current, "home1");
+  assert.equal(s.state().current.splitDayId, "d2");
+  days[0].sessions.push(ses("new", { name: "Added later" }));
+  assert.equal(s.state().current.splitDayId, "d2", "a new required session doesn't pull you back");
+  days[0].sessions = days[0].sessions.filter((item) => item.id !== "home1");
+  const state = s.state();
+  assert.equal(state.current.splitDayId, "d2", "nor does deleting a session that was done");
+  const past = state.history.find((item) => item.id === first.id);
+  assert.equal(past.resolved, true);
+  assert.equal(past.sessions.find((row) => row.session.id === "home1").status, "done", "done work still shows");
+  assert.equal(state.unfinished.length, 0);
+});
+
+test("days only looked at don't pile up under Unfinished", () => {
+  const s = sim();
+  s.choose("d3");
+  s.tick();
+  const d2 = s.choose("d2");
+  const state = s.state();
+  assert.equal(state.current.id, d2.id);
+  assert.deepEqual(state.unfinished, [], "the untouched day isn't listed");
+});
+
+test("a shared routine's kind, time and instructions come from the routine on every day", () => {
+  const routines = [{ ...ROUTINES[0], category: "mobility", minutes: 12, instructions: "Slow" }];
+  const day = { ...PROGRAM[0], sessions: [ses(MAIN_SESSION), { id: "home1", name: "Mine", required: false, routineId: "r_upper", category: "corrective", minutes: 99 }] };
+  const shared = daySessions(day, routines)[1];
+  assert.equal(shared.category, "mobility");
+  assert.equal(shared.minutes, 12);
+  assert.equal(shared.instructions, "Slow");
+  assert.equal(shared.name, "Mine", "the name is the day's own");
+  assert.equal(shared.required, false);
+});
+
+test("a finished occurrence that sorts early (clock skew) doesn't stall the rotation", () => {
+  const s = sim([PROGRAM[0], PROGRAM[1]]);
+  const first = s.state().current;
+  s.complete(first, MAIN_SESSION);
+  s.complete(s.state().current, "home1");
+  const second = s.state().current;
+  // Another device opened and finished day 2 with a clock that ran behind.
+  s.put({ id: second.id, kind: "occurrence", splitDayId: "d2", after: first.id, openedAt: 10, plan: occurrencePlan(second.sessions), closedAt: 20, closeReason: "finished" });
+  const state = s.state();
+  assert.equal(state.current.splitDayId, "d1", "on to the day after it");
+  assert.notEqual(state.current.id, first.id);
 });
 
 test("the program summary counts days, session kinds and time", () => {

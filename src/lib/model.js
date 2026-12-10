@@ -76,6 +76,7 @@ export {
   sessionWorkoutName,
   workoutFromSession,
   copySessions,
+  occurrencePlan,
   programSummary
 } from "./model/program.js";
 export {

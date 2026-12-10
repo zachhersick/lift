@@ -37,7 +37,10 @@ function routineMap(routines) {
 }
 
 // A day's sessions in order, each with its exercises resolved: the main
-// session's from the day, a shared routine's from the routine record.
+// session's from the day, a shared routine's from the routine record. A
+// shared session takes its kind, time and instructions from the routine too,
+// so every day using it agrees; only its name and whether it's required are
+// the day's own.
 export function daySessions(day, routines = []) {
   if (!day) return [];
   if (!Array.isArray(day.sessions)) {
@@ -47,14 +50,15 @@ export function daySessions(day, routines = []) {
   return day.sessions.filter((session) => session && session.id).map((session) => {
     const routine = session.routineId ? byId.get(session.routineId) || null : null;
     const exercises = session.id === MAIN_SESSION ? day.exercises || [] : routine ? (routine.deleted ? [] : routine.exercises || []) : session.exercises || [];
+    const shared = routine && !routine.deleted ? routine : null;
     return {
       ...session,
       name: session.name || routine?.name || day.name,
-      category: categoryOf(session.category, categoryOf(routine?.category, "strength")),
+      category: shared ? categoryOf(shared.category, "custom") : categoryOf(session.category, "strength"),
       required: session.required !== false,
-      minutes: session.minutes ?? routine?.minutes ?? null,
-      description: session.description ?? routine?.description ?? "",
-      instructions: session.instructions ?? routine?.instructions ?? "",
+      minutes: shared ? shared.minutes ?? null : session.minutes ?? null,
+      description: (shared ? shared.description : session.description) || "",
+      instructions: (shared ? shared.instructions : session.instructions) || "",
       routineId: session.routineId || null,
       routine,
       exercises
@@ -91,6 +95,32 @@ export function hashText(text) {
 
 export const occurrenceId = (after, splitDayId) => `o_${hashText(`${after || "start"}|${splitDayId}`)}`;
 
+// The sessions an occurrence is judged by. Once opened, an occurrence keeps the
+// plan it started with (`plan`: ids and whether each was required), so adding,
+// removing or making a session required later can't reopen a day already done.
+// A session added since shows as optional; one removed since still shows, from
+// its plan entry, so done work keeps counting.
+function sessionsFor(occurrence, day, logged, routines) {
+  const now = daySessions(day, routines);
+  if (!Array.isArray(occurrence.plan)) return now;
+  const byId = new Map(now.map((session) => [session.id, session]));
+  const planned = occurrence.plan.map((entry) => {
+    const session = byId.get(entry.id);
+    return session ? { ...session, required: entry.required !== false } : { id: entry.id, name: entry.name || "Session", category: categoryOf(entry.category), required: entry.required !== false, minutes: null, description: "", instructions: "", routineId: null, routine: null, exercises: [], removed: true };
+  });
+  const ids = new Set(planned.map((session) => session.id));
+  const added = now.filter((session) => !ids.has(session.id)).map((session) => ({ ...session, required: false }));
+  for (const session of added) ids.add(session.id);
+  // Work logged against a session that's in neither still counts.
+  const orphans = [...new Set(logged.filter((w) => !w.rest).map((w) => w.sessionId || MAIN_SESSION))]
+    .filter((id) => !ids.has(id))
+    .map((id) => ({ id, name: logged.find((w) => (w.sessionId || MAIN_SESSION) === id)?.name || "Session", category: categoryOf(logged.find((w) => (w.sessionId || MAIN_SESSION) === id)?.category, "strength"), required: false, minutes: null, description: "", instructions: "", routineId: null, routine: null, exercises: [], removed: true }));
+  return [...planned, ...added, ...orphans];
+}
+
+// What an occurrence record keeps of its day's sessions when it opens.
+export const occurrencePlan = (sessions) => sessions.map(({ session }) => ({ id: session.id, name: session.name, category: session.category, required: session.required }));
+
 const minutesOf = (workout) => (workout?.finishedAt && workout.startedAt ? Math.max(1, Math.round((workout.finishedAt - workout.startedAt) / 60000)) : null);
 
 // Where a split stands: every occurrence of its days in order, the current
@@ -120,7 +150,7 @@ export function programState({ days = [], workouts = [], occurrences = [], routi
   const describe = (occurrence, extra = {}) => {
     const day = ordered[indexOf.get(occurrence.splitDayId)];
     const logged = occurrence.legacy ? [occurrence.legacy] : byOccurrence.get(occurrence.id) || [];
-    const sessions = daySessions(day, routineIndex).map((session) => {
+    const sessions = sessionsFor(occurrence, day, logged, routineIndex).map((session) => {
       const mine = logged.filter((workout) => (workout.sessionId || MAIN_SESSION) === session.id && !workout.rest);
       const done = mine.filter((workout) => workout.finishedAt).sort(byNewest)[0] || null;
       const active = mine.find((workout) => !workout.finishedAt) || null;
@@ -130,6 +160,7 @@ export function programState({ days = [], workouts = [], occurrences = [], routi
     const acted = sessions.some((row) => ["done", "skipped", "later"].includes(row.status));
     const blocking = sessions.filter((row) => row.session.required && !["done", "skipped", "later"].includes(row.status));
     const resolved = Boolean(occurrence.closedAt) || Boolean(occurrence.legacy) || (acted && !blocking.length);
+    const touched = acted || logged.length > 0;
     return {
       id: occurrence.id,
       splitDayId: day.id,
@@ -142,6 +173,7 @@ export function programState({ days = [], workouts = [], occurrences = [], routi
       sessions,
       remaining: sessions.filter((row) => row.status === "remaining" || row.status === "active" || row.status === "later"),
       resolved,
+      touched,
       legacy: Boolean(occurrence.legacy),
       record: occurrence.legacy ? null : occurrence,
       virtual: false,
@@ -150,21 +182,33 @@ export function programState({ days = [], workouts = [], occurrences = [], routi
   };
 
   const history = list.map((occurrence) => describe(occurrence));
+  const byId = new Map(history.map((item) => [item.id, item]));
   const latest = history.at(-1) || null;
   // The occurrence to train `dayId` in when it's chosen next: the open one if
-  // that's the same day, otherwise a new one after the latest.
-  const pick = (dayId) => {
-    if (latest && !latest.resolved && latest.splitDayId === dayId) return latest;
-    const after = latest?.id || "start";
-    const id = occurrenceId(after, dayId);
-    const existing = history.find((item) => item.id === id);
-    return existing || describe({ id, splitDayId: dayId, after, openedAt: null }, { virtual: true });
+  // that's the same day, otherwise a new one after the latest. When devices'
+  // clocks disagree, the derived occurrence can already exist and be finished
+  // while sorting earlier; then follow the chain past it (`rotate`: on to the
+  // next day, as the rotation would; otherwise the same day again).
+  const step = (dayId, rotate) => {
+    let after = latest?.id || "start";
+    let target = dayId;
+    for (let guard = 0; guard <= history.length; guard += 1) {
+      const id = occurrenceId(after, target);
+      const existing = byId.get(id);
+      if (!existing) return describe({ id, splitDayId: target, after, openedAt: null }, { virtual: true });
+      if (!existing.resolved) return existing;
+      after = id;
+      if (rotate) target = ordered[(existing.index + 1) % ordered.length].id;
+    }
+    return describe({ id: occurrenceId(`${after}|again`, target), splitDayId: target, after, openedAt: null }, { virtual: true });
   };
-  const current = latest && !latest.resolved ? latest : pick(ordered[latest ? (latest.index + 1) % ordered.length : 0].id);
-  // Days left open, and days that moved on with a session put off for later,
-  // until it's done, skipped or the day is closed.
+  const pick = (dayId) => (latest && !latest.resolved && latest.splitDayId === dayId ? latest : step(dayId, false));
+  const current = latest && !latest.resolved ? latest : step(ordered[latest ? (latest.index + 1) % ordered.length : 0].id, true);
+  // Days left open with something done in them, and days that moved on with a
+  // session put off for later, until it's done, skipped or the day is closed.
+  // Days only looked at (chosen, or a workout started and discarded) drop out.
   const unfinished = history
-    .filter((item) => !item.legacy && !item.closedAt && item.id !== current.id && (!item.resolved || item.sessions.some((row) => row.status === "later")))
+    .filter((item) => !item.legacy && !item.closedAt && item.touched && item.id !== current.id && (!item.resolved || item.sessions.some((row) => row.status === "later")))
     .slice(-unfinishedLimit)
     .reverse();
   return { days: ordered, count: ordered.length, current, latest, unfinished, history, pick };

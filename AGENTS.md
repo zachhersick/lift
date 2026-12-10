@@ -269,7 +269,12 @@ below for whatever area you touch.
   the previous occurrence and the day (`occurrenceId`), so devices starting
   the same day write the same record. A day moves on once its required
   sessions are done, skipped or put off ("later") and at least one session was
-  acted on, or when it's closed (Finish day). Finished workouts with a
+  acted on, or when it's closed (Finish day). An occurrence keeps the
+  sessions it opened with (`plan`), so later split edits never reopen a day
+  already done. Done resting also writes the old `rest: true` marker workout
+  (with the `occurrenceId`) for clients that predate occurrences. A shared
+  routine's kind, time and instructions come from the routine; a day keeps
+  only the session's name and whether it's required. Finished workouts with a
   `splitDayId` but no `occurrenceId` (older history) each count as a closed
   occurrence, which keeps old rotations where they were. Workouts without a
   `splitDayId` never touch the rotation. Entries copy their prescription

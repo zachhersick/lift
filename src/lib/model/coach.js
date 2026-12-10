@@ -381,7 +381,7 @@ export function insights({ workouts = [], meals = [], bodyweights = [], settings
       const pick = (muscle) => [...used.entries()].filter(([key]) => key.startsWith(`${muscle}|`)).sort((a, b) => b[1] - a[1])[0]?.[0].split("|")[1] || GO_TO[muscle] || null;
       const dayFor = (muscle) => {
         let best = null;
-        for (const day of orderedDays(splitDays).filter((d) => !d.rest)) {
+        for (const day of orderedDays(splitDays)) {
           const score = strengthItems(day, routines).reduce((sum, item) => {
             const exercise = exerciseIndex?.get(item.exerciseId);
             return sum + (groupOf(exercise) === muscle ? 2 : secondaryGroups(exercise).includes(muscle) ? 1 : 0);
@@ -477,7 +477,7 @@ export function insights({ workouts = [], meals = [], bodyweights = [], settings
       else if (isPush(exercise)) push += sets;
     };
     if (historyReady) for (const workout of recent.filter((w) => countsForStrength(w.category))) for (const entry of workout.entries || []) add(exerciseIndex?.get(entry.exerciseId), workingSets(entry).length / 2);
-    else for (const day of orderedDays(splitDays).filter((d) => !d.rest)) for (const item of strengthItems(day, routines)) add(exerciseIndex?.get(item.exerciseId), ((Number(item.targetSets) || 3) * 7) / orderedDays(splitDays).length);
+    else for (const day of orderedDays(splitDays)) for (const item of strengthItems(day, routines)) add(exerciseIndex?.get(item.exerciseId), ((Number(item.targetSets) || 3) * 7) / orderedDays(splitDays).length);
     if (push >= 10 && pull < push * 0.7) {
       cards.push({
         id: "balance",

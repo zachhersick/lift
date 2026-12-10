@@ -1,7 +1,7 @@
 // Things several pages do: start a workout or a session, skip one, finish a
 // training day, set up a split.
 import { activeWorkout, currentSplit, program, records, routines, save, saveMany, settings, splits, update } from "./store.js";
-import { daySessions, MAIN_SESSION, MAIN_SPLIT, splitIdOf, uid, workoutFromDay, workoutFromSession } from "./model.js";
+import { daySessions, MAIN_SESSION, MAIN_SPLIT, occurrencePlan, splitIdOf, uid, workoutFromDay, workoutFromSession } from "./model.js";
 import { go } from "./router.js";
 import { ask } from "./dialogs";
 
@@ -41,6 +41,8 @@ function occurrenceRecord(occurrence, change = {}, now = Date.now()) {
     splitDayId: occurrence.splitDayId,
     after: occurrence.after,
     openedAt: now,
+    // The sessions the day had when it opened, so later split edits can't reopen it.
+    plan: occurrencePlan(occurrence.sessions),
     skipped: {},
     later: {},
     closedAt: null,
@@ -75,11 +77,13 @@ export function markSession(occurrence, sessionId, status) {
   return save({ ...record, skipped, later });
 }
 
-// Ends a training day whatever is left in it, and the rotation moves on.
+// Ends a training day whatever is left in it, and the rotation moves on. A
+// rest day also gets the rest marker older versions of the app look for.
 export function finishDay(occurrence, reason = "finished") {
   if (occurrence.closedAt) return null;
   const now = Date.now();
-  return save(occurrenceRecord(occurrence, { closedAt: now, closeReason: reason }, now));
+  const marker = reason === "rest" ? [{ id: uid("w"), kind: "workout", splitDayId: occurrence.splitDayId, occurrenceId: occurrence.id, name: occurrence.day.name, rest: true, startedAt: now, finishedAt: now, entries: [], notes: "" }] : [];
+  return saveMany([occurrenceRecord(occurrence, { closedAt: now, closeReason: reason }, now), ...marker]);
 }
 
 // Makes another day of the current split the one you're on. The day you were
@@ -105,7 +109,9 @@ export function saveSessionExercises(dayId, sessionId, exercises) {
   if (!sessionId || sessionId === MAIN_SESSION) return update(dayId, (d) => { d.exercises = exercises; });
   const session = (day.sessions || []).find((item) => item.id === sessionId);
   if (!session) return null;
-  if (session.routineId && records.value.get(session.routineId)) return update(session.routineId, (routine) => { routine.exercises = exercises; });
+  // A shared routine not synced here yet can't be edited; writing the day's
+  // copy would be hidden once it arrives.
+  if (session.routineId) return records.value.get(session.routineId) ? update(session.routineId, (routine) => { routine.exercises = exercises; }) : null;
   return update(dayId, (d) => { d.sessions = d.sessions.map((item) => (item.id === sessionId ? { ...item, exercises } : item)); });
 }
 

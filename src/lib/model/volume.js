@@ -186,8 +186,8 @@ export function splitWeeklySets(splitDays, exerciseIndex, routines = []) {
   const out = new Map();
   if (!days.length) return out;
   const scale = 7 / days.length;
+  // Rest days without sessions have none; a rest day can still carry some.
   for (const day of days) {
-    if (day.rest) continue;
     for (const item of strengthItems(day, routines)) {
       const exercise = exerciseIndex?.get(item.exerciseId);
       if (!exercise || exercise.muscle === "cardio" || trackOf(exercise) === "cardio") continue;

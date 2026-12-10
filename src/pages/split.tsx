@@ -464,21 +464,28 @@ function SessionEditor({ day, sessionId }: { day: any; sessionId: string }) {
   const [description, setDescription] = useState(session?.description || "");
   const [instructions, setInstructions] = useState(session?.instructions || "");
   const [picking, setPicking] = useState(false);
+  // Keep the fields in step when a routine or another device changes them.
+  useEffect(() => {
+    setName(session?.name || "");
+    setDescription(session?.description || "");
+    setInstructions(session?.instructions || "");
+  }, [session?.name, session?.description, session?.instructions]);
   if (!session) return <DayNotFound title="Session" />;
 
   const main = session.id === MAIN_SESSION;
   const change = (patch: any) => update(day.id, (d: any) => (d.sessions = d.sessions.map((item: any) => (item.id === sessionId ? { ...item, ...patch } : item))));
   // The routine's own fields change with it, so every day using it agrees.
-  const changeShared = (patch: any) => (session.routine ? Promise.all([change(patch), update(session.routine.id, (r: any) => Object.assign(r, patch))]) : change(patch));
+  const changeShared = (patch: any) => (session.routine ? update(session.routine.id, (r: any) => Object.assign(r, patch)) : change(patch));
   const usedBy = session.routineId ? allSplits.flatMap((split) => split.days).filter((d: any) => (d.sessions || []).some((item: any) => item.routineId === session.routineId)).length : 0;
   const others = list.filter((item: any) => item.id !== sessionId);
 
   const share = async () => {
     const routine = { id: uid("rt"), kind: "routine", name: session.name, category: session.category, minutes: session.minutes, description: session.description, instructions: session.instructions, exercises: session.exercises, deleted: false };
-    const { exercises, ...rest } = day.sessions.find((item: any) => item.id === sessionId);
-    await saveMany([routine, { ...day, sessions: day.sessions.map((item: any) => (item.id === sessionId ? { ...rest, routineId: routine.id } : item)) }]);
+    // The day keeps only what's its own: the name and whether it's required.
+    const own = day.sessions.find((item: any) => item.id === sessionId);
+    await saveMany([routine, { ...day, sessions: day.sessions.map((item: any) => (item.id === sessionId ? { id: own.id, name: own.name, required: own.required !== false, routineId: routine.id } : item)) }]);
   };
-  const unshare = () => change({ routineId: null, exercises: structuredClone(session.exercises || []) });
+  const unshare = () => change({ routineId: null, category: session.category, minutes: session.minutes, description: session.description, instructions: session.instructions, exercises: structuredClone(session.exercises || []) });
   const move = async (from: number, to: string) => {
     const item = session.exercises[from];
     const target = list.find((other: any) => other.id === to);
@@ -572,7 +579,8 @@ function SessionEditor({ day, sessionId }: { day: any; sessionId: string }) {
               key={routine.id}
               onClick={async () => {
                 setPicking(false);
-                await change({ routineId: routine.id, exercises: undefined, name: session.name === "New session" ? routine.name : session.name, category: routine.category || session.category });
+                if (session.exercises?.length && !(await ask({ title: `Use ${routine.name}?`, message: `${session.name}'s own ${format.plural(session.exercises.length, "exercise")} will be replaced by the routine's.`, confirm: "Use routine" }))) return;
+                await update(day.id, (d: any) => (d.sessions = d.sessions.map((item: any) => (item.id === sessionId ? { id: item.id, name: item.name === "New session" ? routine.name : item.name, required: item.required !== false, routineId: routine.id } : item))));
               }}
               subtitle={[CATEGORY[routine.category], format.plural(routine.exercises?.length || 0, "exercise")].filter(Boolean).join(" · ")}
               title={routine.name}
