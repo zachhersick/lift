@@ -2,20 +2,21 @@
 // (drag to reorder) with the weekly sets it gives each muscle, and the editor
 // for one day's exercises with sets, rep range, rest and supersets.
 import { signal } from "@preact/signals-core";
-import { Check, GripVertical, ListOrdered, MessageSquareText, Moon, Pencil, Plus, Trash2 } from "lucide-react";
+import { Check, ChevronDown, ChevronUp, Copy, GripVertical, Layers, Link2, ListOrdered, MessageSquareText, Moon, Pencil, Plus, Trash2 } from "lucide-react";
 import { Reorder, useDragControls } from "motion/react";
 import { type ReactNode, useEffect, useState } from "react";
 import WheelPicker from "@/components/kokonutui/wheel-picker";
 import { EditExerciseSheet, ExercisePicker } from "@/components/exercise-picker";
 import { MuscleBars } from "@/components/insights";
-import { Card, Chip, Empty, Page, Row, Section, Sheet, SheetAction, Stepper, Toggle, TopBar } from "@/components/kit";
+import { Card, Chip, Empty, Page, Row, Section, Sheet, SheetAction, StatTiles, Stepper, Toggle, TopBar } from "@/components/kit";
 import { Button } from "@/components/ui/button";
-import { addDay, applyTemplate, createSplit } from "@/lib/actions.js";
+import { addDay, applyTemplate, createSplit, saveSessionExercises } from "@/lib/actions.js";
+import { notify } from "@/lib/notify";
 import { ask } from "@/lib/dialogs";
 import { TEMPLATES } from "@/lib/exercises.js";
-import { fromAssistant, indirectMuscles, lastDoneAt, MAIN_MUSCLES, nextSplitDay, splitIdOf, splitWeeklySets, supersetLabels, trackOf, uid, VOLUME_RANGE } from "@/lib/model.js";
-import { go } from "@/lib/router.js";
-import { exerciseIndex, exerciseName, finishedWorkouts, records, remove, removeSplit, saveMany, saveSettings, saveSplit, settings, splits, update } from "@/lib/store.js";
+import { copySessions, daySessions, fromAssistant, indirectMuscles, lastDoneAt, MAIN_MUSCLES, MAIN_SESSION, nextSplitDay, programSummary, SESSION_CATEGORIES, SESSION_LABELS, splitIdOf, splitWeeklySets, supersetLabels, trackOf, uid, VOLUME_RANGE } from "@/lib/model.js";
+import { go, route } from "@/lib/router.js";
+import { exerciseIndex, exerciseName, finishedWorkouts, occurrences, records, remove, removeSplit, routines, saveMany, saveSettings, saveSplit, settings, splits, update, workouts as allWorkouts } from "@/lib/store.js";
 import * as format from "@/lib/format.js";
 import { syncNow } from "@/lib/sync.js";
 import { useValue } from "@/lib/use-signal";
@@ -71,11 +72,17 @@ export function Split() {
   useEffect(() => {
     syncNow();
   }, []);
-  const next = shown.current ? nextSplitDay(days, done) : null;
+  const routineList = useValue(routines) as any[];
+  const occurrenceList = useValue(occurrences) as any[];
+  const workoutList = useValue(allWorkouts) as any[];
+  const [previewing, setPreviewing] = useState(false);
+  const next = shown.current ? nextSplitDay(days, workoutList, occurrenceList, routineList) : null;
+  const summary = programSummary(days, routineList);
+  const programmed = days.some((day: any) => Array.isArray(day.sessions));
 
   const persist = () => saveMany(order.map((day: any, position: number) => ({ ...day, position })));
   const index = useValue(exerciseIndex) as Map<string, any>;
-  const weekly = splitWeeklySets(days, index);
+  const weekly = splitWeeklySets(days, index, routineList);
   const volumeRows = [...MAIN_MUSCLES, ...[...weekly.keys()].filter((m) => !MAIN_MUSCLES.includes(m) && !["cardio", "full body", "other"].includes(m))].map((muscle) => ({ muscle, sets: weekly.get(muscle) || 0 }));
   const under = volumeRows.filter((row) => row.sets < VOLUME_RANGE[0]);
 
@@ -143,7 +150,7 @@ export function Split() {
               const isNext = next?.day.id === day.id;
               return (
                 <DragRow key={day.id} onDragEnd={persist} value={day}>
-                  <Row onClick={() => go(`split/${day.id}`)} subtitle={`${day.rest ? "Rest day" : format.plural(day.exercises?.length || 0, "exercise")}${last ? ` · ${format.relativeDay(last)}` : ""}`} title={day.name}>
+                  <Row onClick={() => go(`split/${day.id}`)} subtitle={`${Array.isArray(day.sessions) ? (day.sessions.length ? format.plural(day.sessions.length, "session") : "Rest day") : day.rest ? "Rest day" : format.plural(day.exercises?.length || 0, "exercise")}${last ? ` · ${format.relativeDay(last)}` : ""}`} title={day.name}>
                     {isNext ? <span className="text-[13px] text-primary">Next</span> : null}
                   </Row>
                 </DragRow>
@@ -152,6 +159,18 @@ export function Split() {
           </Reorder.Group>
         </Section>
       )}
+      {programmed ? (
+        <Section action={<button className="text-primary" onClick={() => setPreviewing(true)} type="button">Preview</button>} footer={`Weekly time counts the estimated time of required sessions, scaled from this ${format.plural(summary.days, "day")} rotation to 7 days. Sessions without an estimate add nothing.`} title="Program">
+          <StatTiles
+            items={[
+              { label: "Days", value: summary.days, sub: `${format.plural(summary.sessions, "session")}, ${summary.requiredSessions} required` },
+              { label: "Per week", value: minutesText(summary.minutesPerWeek), sub: `${minutesText(summary.minutes)} a rotation` },
+              { label: "Resistance", value: summary.strengthSessions, sub: "sessions a rotation" },
+              { label: "Corrective", value: summary.correctiveSessions, sub: "sessions a rotation" }
+            ]}
+          />
+        </Section>
+      ) : null}
       {days.some((day: any) => !day.rest && day.exercises?.length) ? (
         <Section
           action={<a className="text-primary" href="#/coach">Coach</a>}
@@ -168,6 +187,36 @@ export function Split() {
         {!shown.current ? <Row icon={Trash2} iconClass="text-destructive" onClick={del} title="Delete split" tone="danger" /> : null}
       </Card>
 
+      <Sheet onClose={() => setPreviewing(false)} open={previewing} tall title={shown.name}>
+        {days.map((day: any, i: number) => {
+          const list = daySessions(day, routineList);
+          return (
+            <Section key={day.id} title={`Day ${i + 1}: ${day.name}`}>
+              {list.length ? (
+                <Card className="divide-y divide-border">
+                  {list.map((session: any) => (
+                    <div className="flex flex-col gap-1 px-4 py-3" key={session.id}>
+                      <span className="text-[15px] font-medium">{session.name}</span>
+                      <span className="text-[13px] text-muted-foreground">{sessionSubtitle(session)}</span>
+                      {session.exercises?.length ? (
+                        <ol className="mt-1 list-decimal pl-5 text-[14px] text-muted-foreground">
+                          {session.exercises.map((item: any, k: number) => (
+                            <li key={`${item.exerciseId}-${k}`}>
+                              {exerciseName(item.exerciseId)} · {item.targetSets || 3} × {item.repMin && item.repMax && trackOf(index.get(item.exerciseId)) === "strength" ? `${item.repMin}–${item.repMax}` : trackOf(index.get(item.exerciseId))}
+                            </li>
+                          ))}
+                        </ol>
+                      ) : null}
+                    </div>
+                  ))}
+                </Card>
+              ) : (
+                <p className="px-1 text-[14px] text-muted-foreground">Rest day</p>
+              )}
+            </Section>
+          );
+        })}
+      </Sheet>
       <NameSheet initial={naming === "rename" ? shown.name : ""} onClose={() => setNaming(null)} onSave={saveName} open={naming !== null} title={naming === "new" ? "New split" : "Rename split"} />
       <Sheet onClose={() => setStarting(false)} open={starting} title="New split">
         <Card className="divide-y divide-border">
@@ -217,43 +266,138 @@ function NameSheet({ open, initial, title, onClose, onSave }: { open: boolean; i
   );
 }
 
-export function DayEditor({ id }: { id: string }) {
-  const all = useValue(records) as Map<string, any>;
+const CATEGORY = SESSION_LABELS as Record<string, string>;
+const minutesText = (n: number) => (n >= 60 ? `${Math.floor(n / 60)} h${n % 60 ? ` ${n % 60} min` : ""}` : `${n} min`);
+const sessionSubtitle = (session: any) =>
+  [CATEGORY[session.category], format.plural(session.exercises?.length || 0, "exercise"), session.minutes ? `~${session.minutes} min` : null, session.required ? null : "Optional", session.routine ? "Shared" : null].filter(Boolean).join(" · ");
+const newSession = () => ({ id: uid("ses"), name: "New session", category: "corrective", required: true, minutes: null, exercises: [] });
+// The main session stands for a day's own exercise list when it gets more sessions.
+const mainSession = (_day: any) => ({ id: MAIN_SESSION, name: "Gym", category: "strength", required: true, minutes: null });
+
+// A session's (or a one-list day's) exercises: tap for targets, drag the grip
+// to reorder, add from the library, move one to another session.
+function ExerciseList({ items, onSave, others = [], onMove, footer }: { items: any[]; onSave: (items: any[]) => void; others?: any[]; onMove?: (index: number, sessionId: string) => void; footer?: string }) {
   const s = useValue(settings) as any;
-  const day = all.get(id);
   const [adding, setAdding] = useState(false);
-  const [name, setName] = useState(day?.name || "");
   const [target, setTarget] = useState<number | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
-  const items = day?.exercises || [];
-  const [order, setOrder] = useState<any[]>(items.map((item: any, i: number) => ({ ...item, key: `${item.exerciseId}-${i}` })));
-  useEffect(() => setName(day?.name || ""), [id]);
-  useEffect(() => setOrder(items.map((item: any, i: number) => ({ ...item, key: `${item.exerciseId}-${i}` }))), [day?.updatedAt]);
+  const keyed = (list: any[]) => list.map((item: any, i: number) => ({ ...item, key: `${item.exerciseId}-${i}` }));
+  const [order, setOrder] = useState<any[]>(keyed(items));
+  const signature = JSON.stringify(items);
+  useEffect(() => setOrder(keyed(items)), [signature]);
+  const labels = supersetLabels(order);
+  const persistOrder = () => onSave(order.map(({ key, ...item }) => item));
+  return (
+    <>
+      <Section footer={footer || "Tap an exercise for sets, rep range, rest and supersets. Drag the grip to reorder."} title="Exercises">
+        {order.length ? (
+          <Reorder.Group as="div" axis="y" className="surface divide-y divide-border overflow-hidden rounded-2xl" onReorder={setOrder} values={order}>
+            {order.map((item, index) => (
+              <DragRow key={item.key} onDragEnd={persistOrder} value={item}>
+                <Row
+                  onClick={() => setTarget(index)}
+                  subtitle={`${item.targetSets || 3} × ${trackOf(exerciseIndex.value.get(item.exerciseId)) !== "strength" ? (trackOf(exerciseIndex.value.get(item.exerciseId)) === "cardio" ? "cardio" : "timed") : item.repMin && item.repMax ? (item.repMin === item.repMax ? item.repMin : `${item.repMin}–${item.repMax}`) : "?"} · rest ${format.rest(item.restSec ?? s.defaultRest)}`}
+                  title={
+                    <span className="flex items-center gap-2">
+                      {labels[index] ? (
+                        <span className="sets rounded-[4px] bg-muted px-1 text-[12px] text-muted-foreground">
+                          {labels[index].group}
+                          {labels[index].position}
+                        </span>
+                      ) : null}
+                      <span className="truncate">{exerciseName(item.exerciseId)}</span>
+                    </span>
+                  }
+                />
+              </DragRow>
+            ))}
+          </Reorder.Group>
+        ) : null}
+        <Button onClick={() => setAdding(true)} variant="tinted">
+          <Plus className="size-4" strokeWidth={1.75} /> Add exercise
+        </Button>
+      </Section>
+      <ExercisePicker
+        exclude={items.map((item: any) => item.exerciseId)}
+        onClose={() => setAdding(false)}
+        onPick={(exercise) => onSave([...items, { exerciseId: exercise.id, targetSets: trackOf(exercise) === "cardio" ? 1 : 3, repMin: 8, repMax: 12, restSec: s.defaultRest }])}
+        open={adding}
+      />
+      <TargetSheet
+        index={target}
+        items={items}
+        onClose={() => setTarget(null)}
+        onEdit={(exerciseId) => {
+          setTarget(null);
+          setEditing(exerciseId);
+        }}
+        onMove={onMove ? (index, sessionId) => onMove(index, sessionId) : undefined}
+        onSave={onSave}
+        open={target !== null}
+        others={others}
+      />
+      {editing ? <EditExerciseSheet id={editing} onClose={() => setEditing(null)} open /> : null}
+    </>
+  );
+}
 
-  if (!day || day.deleted) {
-    return (
-      <Page>
-        <TopBar backLabel="Split" backTo="split" large={false} title="Day" />
-        <Empty icon={ListOrdered} title="Day not found" />
-      </Page>
-    );
-  }
+function DayNotFound({ title }: { title: string }) {
+  return (
+    <Page>
+      <TopBar backLabel="Split" backTo="split" large={false} title={title} />
+      <Empty icon={ListOrdered} title={`${title} not found`} />
+    </Page>
+  );
+}
+
+export function DayEditor({ id }: { id: string }) {
+  const all = useValue(records) as Map<string, any>;
+  const where = useValue(route) as any;
+  const routineList = useValue(routines) as any[];
+  const day = all.get(id);
+  const sessionId = where.query.get("session");
+  const [name, setName] = useState(day?.name || "");
+  useEffect(() => setName(day?.name || ""), [id]);
+
+  if (!day || day.deleted) return <DayNotFound title="Day" />;
+  if (sessionId) return <SessionEditor day={day} key={sessionId} sessionId={sessionId} />;
 
   const change = (fn: (d: any) => void) => update(id, fn);
-  const labels = supersetLabels(order);
-  const persistOrder = () => change((d) => (d.exercises = order.map(({ key, ...item }) => item)));
+  const multi = Array.isArray(day.sessions);
+  const list = daySessions(day, routineList);
+  const items = day.exercises || [];
+  const siblings = () => (splits.value as any[]).find((split) => split.id === splitIdOf(day))?.days || [];
 
+  const addSession = async () => {
+    const fresh = newSession();
+    await change((d) => {
+      d.sessions = [...(Array.isArray(d.sessions) ? d.sessions : d.rest ? [] : [mainSession(d)]), fresh];
+    });
+    go(`split/${id}?session=${fresh.id}`);
+  };
+  const moveSession = (index: number, by: number) =>
+    change((d) => {
+      const next = [...d.sessions];
+      const [item] = next.splice(index, 1);
+      next.splice(index + by, 0, item);
+      d.sessions = next;
+    });
+  const duplicate = async () => {
+    const { id: _id, updatedAt, ...rest } = day;
+    const copy = { ...structuredClone(rest), id: uid("d"), name: `${day.name} copy`, position: (day.position ?? 0) + 1, ...(multi ? { sessions: copySessions(list) } : {}) };
+    await saveMany([...siblings().filter((d: any) => (d.position ?? 0) > (day.position ?? 0)).map((d: any) => ({ ...d, position: (d.position ?? 0) + 1 })), copy]);
+    go(`split/${copy.id}`, { replace: true });
+  };
   const del = async () => {
     if (!(await ask({ title: `Delete ${day.name}?`, message: "Past workouts stay in History.", confirm: "Delete", danger: true }))) return;
     await remove(id);
-    const siblings = (splits.value as any[]).find((split) => split.id === splitIdOf(day))?.days || [];
-    await saveMany(siblings.filter((d: any) => d.id !== id).map((d: any, position: number) => ({ ...d, position })));
+    await saveMany(siblings().filter((d: any) => d.id !== id).map((d: any, position: number) => ({ ...d, position })));
     go("split", { replace: true });
   };
 
   return (
     <Page>
-      <TopBar backLabel="Split" backTo="split" subtitle={day.rest ? "Rest day" : format.plural(items.length, "exercise")} title={day.name || "Untitled"} />
+      <TopBar backLabel="Split" backTo="split" subtitle={multi ? format.plural(list.length, "session") : day.rest ? "Rest day" : format.plural(items.length, "exercise")} title={day.name || "Untitled"} />
       <Card className="divide-y divide-border">
         <Row title="Name">
           <input
@@ -265,70 +409,185 @@ export function DayEditor({ id }: { id: string }) {
             value={name}
           />
         </Row>
-        <Row title="Rest day">
+        <Row subtitle={multi ? "No resistance training planned" : undefined} title="Rest day">
           <Toggle checked={Boolean(day.rest)} label="Rest day" onChange={(value) => change((d) => (d.rest = value))} />
         </Row>
       </Card>
 
-      {day.rest ? (
-        <p className="px-1 text-[14px] text-muted-foreground">Rest days keep their place in the rotation. Tap “Done resting” on Today to move on.</p>
-      ) : (
-        <Section footer="Tap an exercise for sets, rep range, rest and supersets. Drag the grip to reorder." title="Exercises">
-          {order.length ? (
-            <Reorder.Group as="div" axis="y" className="surface divide-y divide-border overflow-hidden rounded-2xl" onReorder={setOrder} values={order}>
-              {order.map((item, index) => (
-                <DragRow key={item.key} onDragEnd={persistOrder} value={item}>
-                  <Row
-                    onClick={() => setTarget(index)}
-                    subtitle={`${item.targetSets || 3} × ${trackOf(exerciseIndex.value.get(item.exerciseId)) !== "strength" ? (trackOf(exerciseIndex.value.get(item.exerciseId)) === "cardio" ? "cardio" : "timed") : item.repMin && item.repMax ? (item.repMin === item.repMax ? item.repMin : `${item.repMin}–${item.repMax}`) : "?"} · rest ${format.rest(item.restSec ?? s.defaultRest)}`}
-                    title={
-                      <span className="flex items-center gap-2">
-                        {labels[index] ? (
-                          <span className="sets rounded-[4px] bg-muted px-1 text-[12px] text-muted-foreground">
-                            {labels[index].group}
-                            {labels[index].position}
-                          </span>
-                        ) : null}
-                        <span className="truncate">{exerciseName(item.exerciseId)}</span>
-                      </span>
-                    }
-                  />
-                </DragRow>
+      {multi ? (
+        <Section footer="Each session is tracked on its own and can be done in any order. The day moves on once its required sessions are done or skipped; optional ones never hold it up." title="Sessions">
+          {list.length ? (
+            <Card className="divide-y divide-border">
+              {list.map((session: any, index: number) => (
+                <div className="flex items-center pr-2" key={session.id}>
+                  <Row chevron className="min-w-0 flex-1 pr-1" onClick={() => go(`split/${id}?session=${session.id}`)} subtitle={sessionSubtitle(session)} title={session.name} />
+                  <span className="flex shrink-0 items-center">
+                    <button aria-label={`Move ${session.name} up`} className="grid size-9 place-items-center rounded-full text-muted-foreground transition-colors active:bg-accent disabled:opacity-30" disabled={index === 0} onClick={(e) => { e.stopPropagation(); moveSession(index, -1); }} type="button">
+                      <ChevronUp className="size-4" strokeWidth={1.75} />
+                    </button>
+                    <button aria-label={`Move ${session.name} down`} className="grid size-9 place-items-center rounded-full text-muted-foreground transition-colors active:bg-accent disabled:opacity-30" disabled={index === list.length - 1} onClick={(e) => { e.stopPropagation(); moveSession(index, 1); }} type="button">
+                      <ChevronDown className="size-4" strokeWidth={1.75} />
+                    </button>
+                  </span>
+                </div>
               ))}
-            </Reorder.Group>
+            </Card>
           ) : null}
-          <Button onClick={() => setAdding(true)} variant="tinted">
-            <Plus className="size-4" strokeWidth={1.75} /> Add exercise
+          <Button onClick={addSession} variant="tinted">
+            <Plus className="size-4" strokeWidth={1.75} /> Add session
           </Button>
         </Section>
+      ) : day.rest ? (
+        <p className="px-1 text-[14px] text-muted-foreground">Rest days keep their place in the rotation. Tap “Done resting” on Today to move on.</p>
+      ) : (
+        <ExerciseList items={items} onSave={(next) => change((d) => (d.exercises = next))} />
       )}
 
-      <Button onClick={del} variant="destructive">
-        <Trash2 className="size-4" /> Delete day
-      </Button>
+      <Card className="divide-y divide-border">
+        {!multi ? <Row icon={Layers} onClick={addSession} subtitle={day.rest ? "Light correctives or mobility on a rest day" : "Track a gym session and a home routine on the same day"} title="Add another session" tone="action" /> : null}
+        <Row icon={Copy} onClick={duplicate} title="Duplicate day" tone="action" />
+        <Row icon={Trash2} iconClass="text-destructive" onClick={del} title="Delete day" tone="danger" />
+      </Card>
+    </Page>
+  );
+}
 
-      <ExercisePicker
-        exclude={items.map((item: any) => item.exerciseId)}
-        onClose={() => setAdding(false)}
-        onPick={(exercise) =>
-          change((d) => {
-            d.exercises = [...(d.exercises || []), { exerciseId: exercise.id, targetSets: trackOf(exercise) === "cardio" ? 1 : 3, repMin: 8, repMax: 12, restSec: s.defaultRest }];
-          })
-        }
-        open={adding}
-      />
-      <TargetSheet
-        index={target}
-        items={items}
-        onClose={() => setTarget(null)}
-        onEdit={(exerciseId) => {
-          setTarget(null);
-          setEditing(exerciseId);
-        }}
-        onSave={(next) => change((d) => (d.exercises = next))}
-        open={target !== null}
-      />
-      {editing ? <EditExerciseSheet id={editing} onClose={() => setEditing(null)} open /> : null}
+// One session of a day: its name, kind, whether it's required, time,
+// instructions, whether it's a shared routine, and its exercises.
+function SessionEditor({ day, sessionId }: { day: any; sessionId: string }) {
+  const routineList = useValue(routines) as any[];
+  const allSplits = useValue(splits) as any[];
+  const list = daySessions(day, routineList);
+  const index = list.findIndex((item: any) => item.id === sessionId);
+  const session = list[index];
+  const [name, setName] = useState(session?.name || "");
+  const [description, setDescription] = useState(session?.description || "");
+  const [instructions, setInstructions] = useState(session?.instructions || "");
+  const [picking, setPicking] = useState(false);
+  // Keep the fields in step when a routine or another device changes them.
+  useEffect(() => {
+    setName(session?.name || "");
+    setDescription(session?.description || "");
+    setInstructions(session?.instructions || "");
+  }, [session?.name, session?.description, session?.instructions]);
+  if (!session) return <DayNotFound title="Session" />;
+
+  const main = session.id === MAIN_SESSION;
+  const change = (patch: any) => update(day.id, (d: any) => (d.sessions = d.sessions.map((item: any) => (item.id === sessionId ? { ...item, ...patch } : item))));
+  // The routine's own fields change with it, so every day using it agrees.
+  const changeShared = (patch: any) => (session.routine ? update(session.routine.id, (r: any) => Object.assign(r, patch)) : change(patch));
+  const usedBy = session.routineId ? allSplits.flatMap((split) => split.days).filter((d: any) => (d.sessions || []).some((item: any) => item.routineId === session.routineId)).length : 0;
+  const others = list.filter((item: any) => item.id !== sessionId);
+
+  const share = async () => {
+    const routine = { id: uid("rt"), kind: "routine", name: session.name, category: session.category, minutes: session.minutes, description: session.description, instructions: session.instructions, exercises: session.exercises, deleted: false };
+    // The day keeps only what's its own: the name and whether it's required.
+    const own = day.sessions.find((item: any) => item.id === sessionId);
+    await saveMany([routine, { ...day, sessions: day.sessions.map((item: any) => (item.id === sessionId ? { id: own.id, name: own.name, required: own.required !== false, routineId: routine.id } : item)) }]);
+  };
+  const unshare = () => change({ routineId: null, category: session.category, minutes: session.minutes, description: session.description, instructions: session.instructions, exercises: structuredClone(session.exercises || []) });
+  const move = async (from: number, to: string) => {
+    const item = session.exercises[from];
+    const target = list.find((other: any) => other.id === to);
+    if (!item || !target) return;
+    await saveSessionExercises(day.id, to, [...(target.exercises || []), item]);
+    await saveSessionExercises(day.id, sessionId, session.exercises.filter((_: any, i: number) => i !== from));
+    notify(`Moved to ${target.name}`);
+  };
+  const moveBy = (by: number) =>
+    update(day.id, (d: any) => {
+      const next = [...d.sessions];
+      const [item] = next.splice(index, 1);
+      next.splice(index + by, 0, item);
+      d.sessions = next;
+    });
+  const duplicate = async () => {
+    const [copy] = copySessions([session]) as any[];
+    copy.id = uid("ses");
+    copy.name = `${session.name} copy`;
+    if (main) copy.exercises = structuredClone(session.exercises || []);
+    await update(day.id, (d: any) => d.sessions.splice(index + 1, 0, copy));
+    go(`split/${day.id}?session=${copy.id}`, { replace: true });
+  };
+  const del = async () => {
+    if (!(await ask({ title: `Delete ${session.name}?`, message: "Past workouts from it stay in History.", confirm: "Delete", danger: true }))) return;
+    await update(day.id, (d: any) => {
+      d.sessions = d.sessions.filter((item: any) => item.id !== sessionId);
+      if (main) d.exercises = [];
+    });
+    go(`split/${day.id}`, { replace: true });
+  };
+
+  return (
+    <Page>
+      <TopBar backLabel={day.name} backTo={`split/${day.id}`} subtitle={sessionSubtitle(session)} title={session.name || "Untitled"} />
+      <Card className="divide-y divide-border">
+        <Row title="Name">
+          <input aria-label="Session name" className="w-48 bg-transparent text-right text-[15px] text-muted-foreground outline-none" maxLength={60} onBlur={() => name.trim() && name.trim() !== session.name && change({ name: name.trim() })} onChange={(e) => setName(e.currentTarget.value)} placeholder="Upper-body correctives" value={name} />
+        </Row>
+        <Row subtitle={session.required ? "The day waits for it, or for a skip" : "Never holds the day up"} title="Required">
+          <Toggle checked={session.required} label="Required" onChange={(value) => change({ required: value })} />
+        </Row>
+        <Row title="Estimated time">
+          <Stepper format={(v) => (v ? `${v} min` : "—")} label="minutes" max={240} min={0} onChange={(v) => changeShared({ minutes: v || null })} step={5} value={Number(session.minutes) || 0} />
+        </Row>
+      </Card>
+      <Section title="Kind">
+        <div className="flex flex-wrap gap-2">
+          {SESSION_CATEGORIES.map((category: string) => (
+            <Chip key={category} on={session.category === category} onClick={() => changeShared({ category })}>
+              {CATEGORY[category]}
+            </Chip>
+          ))}
+        </div>
+        <p className="px-1 text-[13px] text-muted-foreground">Only strength and custom sessions count toward weekly sets per muscle.</p>
+      </Section>
+      <Section title="Description and instructions">
+        <Card className="flex flex-col divide-y divide-border">
+          <input aria-label="Description" className="h-12 bg-transparent px-4 text-[15px] outline-none" maxLength={200} onBlur={() => description !== session.description && changeShared({ description: description.trim() })} onChange={(e) => setDescription(e.currentTarget.value)} placeholder="What it's for" value={description} />
+          <textarea aria-label="Instructions" className="min-h-24 resize-none bg-transparent px-4 py-3 text-[15px] outline-none" maxLength={2000} onBlur={() => instructions !== session.instructions && changeShared({ instructions: instructions.trim() })} onChange={(e) => setInstructions(e.currentTarget.value)} placeholder="Shown when you open the session" value={instructions} />
+        </Card>
+      </Section>
+      {!main ? (
+        <Section footer={session.routine ? `Shared with ${format.plural(usedBy, "day")}: editing its exercises changes every one of them. Workouts already logged keep the plan they were done to.` : "A shared routine is one exercise list used on several days, like a daily mobility routine."} title="Shared routine">
+          <Card className="divide-y divide-border">
+            {session.routine ? (
+              <>
+                <Row icon={Link2} subtitle={format.plural(session.exercises.length, "exercise")} title={session.routine.name} />
+                <Row onClick={unshare} subtitle="Give this day its own copy" title="Stop sharing" tone="action" />
+              </>
+            ) : (
+              <>
+                <Row icon={Link2} onClick={share} subtitle="Reuse it on other days" title="Make this a shared routine" tone="action" />
+                {routineList.length ? <Row chevron onClick={() => setPicking(true)} title="Use a shared routine" tone="action" /> : null}
+              </>
+            )}
+          </Card>
+        </Section>
+      ) : null}
+      <ExerciseList items={session.exercises || []} onMove={others.length ? move : undefined} onSave={(next) => saveSessionExercises(day.id, sessionId, next)} others={others} />
+      <Card className="divide-y divide-border">
+        {index > 0 ? <Row icon={ChevronUp} onClick={() => moveBy(-1)} title="Move up" tone="action" /> : null}
+        {index < list.length - 1 ? <Row icon={ChevronDown} onClick={() => moveBy(1)} title="Move down" tone="action" /> : null}
+        <Row icon={Copy} onClick={duplicate} title="Duplicate session" tone="action" />
+        <Row icon={Trash2} iconClass="text-destructive" onClick={del} title="Delete session" tone="danger" />
+      </Card>
+      <Sheet onClose={() => setPicking(false)} open={picking} title="Shared routines">
+        <Card className="divide-y divide-border">
+          {routineList.map((routine: any) => (
+            <Row
+              key={routine.id}
+              onClick={async () => {
+                setPicking(false);
+                if (session.exercises?.length && !(await ask({ title: `Use ${routine.name}?`, message: `${session.name}'s own ${format.plural(session.exercises.length, "exercise")} will be replaced by the routine's.`, confirm: "Use routine" }))) return;
+                await update(day.id, (d: any) => (d.sessions = d.sessions.map((item: any) => (item.id === sessionId ? { id: item.id, name: item.name === "New session" ? routine.name : item.name, required: item.required !== false, routineId: routine.id } : item))));
+              }}
+              subtitle={[CATEGORY[routine.category], format.plural(routine.exercises?.length || 0, "exercise")].filter(Boolean).join(" · ")}
+              title={routine.name}
+            />
+          ))}
+        </Card>
+      </Sheet>
     </Page>
   );
 }
@@ -341,7 +600,7 @@ const musclesText = (exercise: any) => {
 };
 const REPS = Array.from({ length: 30 }, (_, i) => ({ value: String(i + 1), label: String(i + 1) }));
 
-function TargetSheet({ open, index, items, onClose, onSave, onEdit }: { open: boolean; index: number | null; items: any[]; onClose: () => void; onSave: (items: any[]) => void; onEdit: (exerciseId: string) => void }) {
+function TargetSheet({ open, index, items, onClose, onSave, onEdit, others = [], onMove }: { open: boolean; index: number | null; items: any[]; onClose: () => void; onSave: (items: any[]) => void; onEdit: (exerciseId: string) => void; others?: any[]; onMove?: (index: number, sessionId: string) => void }) {
   const s = useValue(settings) as any;
   const [draft, setDraft] = useState<any>(null);
   const [linked, setLinked] = useState(false);
@@ -418,6 +677,23 @@ function TargetSheet({ open, index, items, onClose, onSave, onEdit }: { open: bo
           </Card>
         </Section>
       ) : null}
+      {onMove && others.length ? (
+        <Section title="Move to session">
+          <div className="flex flex-wrap gap-2">
+            {others.map((other: any) => (
+              <Chip
+                key={other.id}
+                onClick={() => {
+                  onClose();
+                  onMove(index, other.id);
+                }}
+              >
+                {other.name}
+              </Chip>
+            ))}
+          </div>
+        </Section>
+      ) : null}
       <Button
         onClick={() => {
           onSave(items.filter((_, i) => i !== index));
@@ -425,7 +701,7 @@ function TargetSheet({ open, index, items, onClose, onSave, onEdit }: { open: bo
         }}
         variant="destructive"
       >
-        <Trash2 className="size-4" /> Remove from day
+        <Trash2 className="size-4" /> Remove
       </Button>
     </Sheet>
   );

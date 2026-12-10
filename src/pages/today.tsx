@@ -1,5 +1,5 @@
-// Today: the next day in the rotation with its first lift loaded on the bar,
-// this week's numbers, what you ate, the Coach, sets per muscle,
+// Today: the training day you're on with its sessions (or, for a one-session
+// day, its first lift loaded on the bar), days left unfinished, this week's numbers, what you ate, the Coach, sets per muscle,
 // consistency, bodyweight and recent PRs.
 import { Cloud, Moon, Play, Scale, Trophy } from "lucide-react";
 import { type CSSProperties, useMemo, useState } from "react";
@@ -7,17 +7,18 @@ import ActivityTerrain from "@/components/kokonutui/activity-terrain";
 import { Sparkline } from "@/components/chart";
 import { Card, FadeIn, Page, Row, Section, Sheet, StatTiles, TopBar, motion, softSpring, useWide } from "@/components/kit";
 import { Barbell } from "@/components/plates";
+import { TrainingDaySessions } from "@/components/training-day";
 import { Button } from "@/components/ui/button";
-import { applyTemplate, logRest, startWorkout } from "@/lib/actions.js";
+import { applyTemplate, chooseDay, finishDay, logRest, startSession, startWorkout } from "@/lib/actions.js";
 import { native } from "@/lib/api.js";
 import { ramp } from "@/lib/color";
 import { TEMPLATES } from "@/lib/exercises.js";
 import {
-  barFor, dailyVolume, dateKey, defaultWeeklyGoal, e1rm, exerciseHistory, isPersonalRecord, lastDoneAt, muscleSets, nextSplitDay,
+  barFor, dailyVolume, dateKey, daySessions, defaultWeeklyGoal, e1rm, exerciseHistory, isPersonalRecord, lastDoneAt, muscleSets,
   orderedDays, personalRecords, plateBreakdown, previousEntry, startOfWeek, trackOf, weekStreak, weekSummary
 } from "@/lib/model.js";
 import { go } from "@/lib/router.js";
-import { activeWorkout, bodyweights, exerciseIndex, exerciseName, finishedWorkouts, sessions, settings, splitDays } from "@/lib/store.js";
+import { activeWorkout, bodyweights, exerciseIndex, exerciseName, finishedWorkouts, program, routines, sessions, settings, splitDays } from "@/lib/store.js";
 import { sync } from "@/lib/sync.js";
 import { isDark, tintColor } from "@/lib/theme.js";
 import { now } from "@/lib/timer.js";
@@ -38,7 +39,9 @@ export function Today() {
   const tick = useValue(now);
   const [choosing, setChoosing] = useState(false);
   const [weighing, setWeighing] = useState(false);
-  const next = nextSplitDay(days, done);
+  const state = useValue(program) as any;
+  const routineList = useValue(routines) as any[];
+  const next = state ? { day: state.current.day, index: state.current.index, count: state.count, lastDoneAt: lastDoneAt(state.current.day.id, done), occurrence: state.current } : null;
   const wide = useWide();
 
   return (
@@ -60,6 +63,7 @@ export function Today() {
         <FadeIn className="grid grid-cols-12 items-start gap-6">
           <div className="col-span-7 flex flex-col gap-6">
             {!days.length ? <SetupSplit /> : next ? <UpNext blocked={Boolean(active)} days={days} next={next} onChoose={() => setChoosing(true)} /> : null}
+            <Unfinished list={state?.unfinished || []} />
             <WeeklyVolume />
             <CoachStrip grid />
             <Consistency />
@@ -87,6 +91,7 @@ export function Today() {
         ) : null}
 
         {!days.length ? <SetupSplit /> : next ? <UpNext blocked={Boolean(active)} days={days} next={next} onChoose={() => setChoosing(true)} /> : null}
+        <Unfinished list={state?.unfinished || []} />
 
         <ThisWeek />
         <FuelCard />
@@ -102,16 +107,21 @@ export function Today() {
         <Card className="divide-y divide-border">
           {orderedDays(days).map((day: any) => {
             const last = lastDoneAt(day.id, done);
+            const list = daySessions(day, routineList);
+            const multi = Array.isArray(day.sessions);
             return (
               <Row
-                icon={day.rest ? Moon : Play}
+                icon={day.rest && !list.length ? Moon : Play}
                 key={day.id}
                 onClick={async () => {
                   setChoosing(false);
-                  if (day.rest) await logRest(day);
+                  // A day of sessions becomes the day you're on; a one-list
+                  // day starts right away, as it always has.
+                  if (multi) await chooseDay(day);
+                  else if (day.rest) await logRest(day);
                   else startWorkout(day);
                 }}
-                subtitle={day.rest ? "Rest day" : format.plural(day.exercises?.length || 0, "exercise")}
+                subtitle={multi ? (list.length ? format.plural(list.length, "session") : "Rest day") : day.rest ? "Rest day" : format.plural(day.exercises?.length || 0, "exercise")}
                 title={day.name}
                 value={last ? format.relativeDay(last) : ""}
               />
@@ -146,8 +156,9 @@ function UpNext({ next, days, onChoose, blocked }: { next: any; days: any[]; onC
   const list = useValue(sessions) as any[];
   const s = useValue(settings) as any;
   const index = useValue(exerciseIndex) as Map<string, any>;
-  const { day, index: position, count, lastDoneAt: last } = next;
+  const { day, index: position, count, lastDoneAt: last, occurrence } = next;
   const ordered = orderedDays(days);
+  if (Array.isArray(day.sessions)) return <DayCard count={count} occurrence={occurrence} onChoose={onChoose} position={position} />;
   const after = day.rest ? ordered.slice(position + 1).concat(ordered.slice(0, position)).find((item: any) => !item.rest) : null;
   const items = (day.exercises || []).map((item: any) => {
     const exercise = index.get(item.exerciseId);
@@ -203,7 +214,7 @@ function UpNext({ next, days, onChoose, blocked }: { next: any; days: any[]; onC
       <div className="flex flex-col gap-1">
         {day.rest ? (
           <>
-            <Button onClick={() => logRest(day)} size="lg">
+            <Button onClick={() => (occurrence ? finishDay(occurrence, "rest") : logRest(day))} size="lg">
               Done resting
             </Button>
             {after ? (
@@ -224,6 +235,95 @@ function UpNext({ next, days, onChoose, blocked }: { next: any; days: any[]; onC
         )}
       </div>
     </section>
+  );
+}
+
+// A day of several sessions: each with its status, the next one to start, and
+// Finish day for when the rest won't happen.
+function DayCard({ occurrence, position, count, onChoose }: { occurrence: any; position: number; count: number; onChoose: () => void }) {
+  const { day, sessions: rows } = occurrence;
+  const settled = rows.filter((row: any) => row.status === "done" || row.status === "skipped").length;
+  const nextRow = rows.find((row: any) => row.session.required && (row.status === "remaining" || row.status === "later")) || rows.find((row: any) => row.status === "remaining");
+  const active = rows.find((row: any) => row.status === "active");
+  return (
+    <section aria-label="Up next" className="surface flex flex-col gap-4 rounded-2xl p-5">
+      <div className="flex items-baseline justify-between text-[13px] text-muted-foreground">
+        <span>{occurrence.virtual ? "Up next" : "Training day"}</span>
+        <span className="tabular">
+          Day {position + 1} of {count}
+        </span>
+      </div>
+      <div className="-mt-2">
+        <h2 className="flex items-center gap-2 text-[28px] leading-tight font-semibold">
+          {!rows.length ? <Moon className="size-6 text-muted-foreground" strokeWidth={1.75} /> : null}
+          {day.name}
+        </h2>
+        <p className="mt-1 text-[14px] text-muted-foreground">{rows.length ? `${settled} of ${format.plural(rows.length, "session")} done` : "No sessions planned"}</p>
+      </div>
+      {rows.length ? <TrainingDaySessions occurrence={occurrence} /> : null}
+      <div className="flex flex-col gap-1">
+        {active ? (
+          <Button onClick={() => go(`workout/${active.workoutId}`)} size="lg">
+            Open {active.session.name}
+          </Button>
+        ) : nextRow ? (
+          <Button onClick={() => startSession(occurrence, nextRow.session)} size="lg">
+            <Play className="size-4 fill-current" strokeWidth={1.75} /> Start {nextRow.session.name}
+          </Button>
+        ) : null}
+        <div className="flex gap-1">
+          <button className="h-11 flex-1 rounded-[10px] text-[15px] text-primary transition-opacity active:opacity-60" onClick={() => finishDay(occurrence, rows.length ? "finished" : "rest")} type="button">
+            {rows.length ? "Finish day" : "Done resting"}
+          </button>
+          <button className="h-11 flex-1 rounded-[10px] text-[15px] text-primary transition-opacity active:opacity-60" onClick={onChoose} type="button">
+            Choose another day
+          </button>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+// Earlier training days with sessions left, kept apart from the day you're on
+// so finishing them never moves the rotation.
+function Unfinished({ list }: { list: any[] }) {
+  const [open, setOpen] = useState<string | null>(null);
+  if (!list.length) return null;
+  const shown = list.find((item) => item.id === open) || null;
+  return (
+    <Section title="Unfinished">
+      <Card className="divide-y divide-border">
+        {list.map((item) => (
+          <Row
+            chevron
+            key={item.id}
+            onClick={() => setOpen(item.id)}
+            subtitle={`${format.plural(item.remaining.length, "session")} left${item.openedAt ? ` · ${format.relativeDay(item.openedAt).toLowerCase()}` : ""}`}
+            title={item.day.name}
+          />
+        ))}
+      </Card>
+      <Sheet description="Logging these doesn't change the day you're on." onClose={() => setOpen(null)} open={Boolean(shown)} title={shown?.day.name || ""}>
+        {shown ? (
+          <>
+            <Card className="px-4">
+              <TrainingDaySessions occurrence={shown} />
+            </Card>
+            <Card>
+              <Row
+                onClick={async () => {
+                  setOpen(null);
+                  await finishDay(shown);
+                }}
+                subtitle="Stop listing it here"
+                title="Close this day"
+                tone="action"
+              />
+            </Card>
+          </>
+        ) : null}
+      </Sheet>
+    </Section>
   );
 }
 

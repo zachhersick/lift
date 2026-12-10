@@ -2,7 +2,8 @@
 // weekly review read, and insights(), the rule cards. Each card has an
 // `area` and a `source`; keep the Coach page reference list in step.
 
-import { dateKey, e1rm, exerciseHistory, finished, live, mean, nextSplitDay, orderedDays, trackOf, trend, workingSets, workoutSetCount, workoutVolume } from "./core.js";
+import { dateKey, e1rm, exerciseHistory, finished, live, mean, orderedDays, trackOf, trend, workingSets, workoutSetCount, workoutVolume } from "./core.js";
+import { countsForStrength, nextSplitDay, strengthItems } from "./program.js";
 import { DAY_MS, RATE_BANDS, dailyIntake, dayTotals, energyPlan, microAverages, rateStatus, shiftDateKey, weightRate } from "./nutrition.js";
 import { GO_TO, MAIN_MUSCLES, VOLUME_RANGE, cardioSeconds, groupOf, isCompound, isPull, isPush, lifting, muscleSets, secondaryGroups, splitWeeklySets } from "./volume.js";
 
@@ -60,7 +61,7 @@ export function liftsThisWeek(workouts, now = Date.now()) {
 // Coach rules read, what assistants get from the connector and what the weekly
 // AI review is written from. `dayOf` turns a time into a date key (the
 // server passes one in your time zone).
-export function coachingContext({ workouts = [], meals = [], bodyweights = [], settings = {}, exerciseIndex = null, splitDays = [], splitName = null, now = Date.now(), dayOf = dateKey, weeks = 4 } = {}) {
+export function coachingContext({ workouts = [], meals = [], bodyweights = [], settings = {}, exerciseIndex = null, splitDays = [], splitName = null, occurrences = [], routines = [], now = Date.now(), dayOf = dateKey, weeks = 4 } = {}) {
   const twoWeeks = finished(workouts).filter((workout) => !workout.rest && workout.startedAt >= now - 14 * DAY_MS && workout.startedAt <= now);
   const today = dayOf(now);
   const plan = energyPlan(meals, bodyweights, settings, today);
@@ -90,7 +91,7 @@ export function coachingContext({ workouts = [], meals = [], bodyweights = [], s
       weight: weighIns.length ? round1(weighIns.reduce((sum, entry) => sum + Number(entry.weight), 0) / weighIns.length) : null
     });
   }
-  const next = nextSplitDay(splitDays, workouts);
+  const next = nextSplitDay(splitDays, workouts, occurrences, routines);
   const lastWeek = Array.from({ length: 7 }, (_, i) => intake.get(shiftDateKey(today, -i - 1))).filter(Boolean);
   return {
     today,
@@ -110,7 +111,7 @@ export function coachingContext({ workouts = [], meals = [], bodyweights = [], s
     setsPerMuscle: {
       range: VOLUME_RANGE,
       weeklyAverageLastTwoWeeks: Object.fromEntries(muscleSets(twoWeeks, exerciseIndex || new Map(), 0, { indirect: true }).map((row) => [row.muscle, Math.round(row.sets) / 2])),
-      split: Object.fromEntries([...splitWeeklySets(splitDays, exerciseIndex)].map(([muscle, sets]) => [muscle, Math.round(sets * 2) / 2]))
+      split: Object.fromEntries([...splitWeeklySets(splitDays, exerciseIndex, routines)].map(([muscle, sets]) => [muscle, Math.round(sets * 2) / 2]))
     },
     lifts: liftProgress(workouts, exerciseIndex, { now }).map(({ lastDate, exerciseId, ...row }) => ({ ...row, lastDone: dayOf(lastDate) })),
     currentSplit: splitName,
@@ -166,7 +167,7 @@ function onTarget(day, targets) {
 // The Coach: insight cards from your eating and training together. Each
 // rule stays silent until it has enough data, and says what it's based on.
 // Returns a "this week" headline and cards, most urgent first.
-export function insights({ workouts = [], meals = [], bodyweights = [], settings = {}, exerciseIndex = null, splitDays = [], now = Date.now(), dayOf = dateKey } = {}) {
+export function insights({ workouts = [], meals = [], bodyweights = [], settings = {}, exerciseIndex = null, splitDays = [], routines = [], now = Date.now(), dayOf = dateKey } = {}) {
   const today = dayOf(now);
   const unit = settings.unit === "kg" ? "kg" : "lb";
   const plan = energyPlan(meals, bodyweights, settings, today);
@@ -356,7 +357,7 @@ export function insights({ workouts = [], meals = [], bodyweights = [], settings
   const recentFrom = now - 14 * DAY_MS;
   const recent = sessions.filter((workout) => workout.startedAt >= recentFrom);
   const historyReady = recent.length >= 4 && sessions.some((workout) => workout.startedAt <= now - 13 * DAY_MS);
-  const planned = splitWeeklySets(splitDays, exerciseIndex);
+  const planned = splitWeeklySets(splitDays, exerciseIndex, routines);
   const done = new Map(muscleSets(recent, exerciseIndex || new Map(), recentFrom, { indirect: true }).map((row) => [row.muscle, row.sets / 2]));
   const weekly = historyReady ? done : planned;
   const basis = historyReady ? "history" : planned.size ? "split" : null;
@@ -380,8 +381,8 @@ export function insights({ workouts = [], meals = [], bodyweights = [], settings
       const pick = (muscle) => [...used.entries()].filter(([key]) => key.startsWith(`${muscle}|`)).sort((a, b) => b[1] - a[1])[0]?.[0].split("|")[1] || GO_TO[muscle] || null;
       const dayFor = (muscle) => {
         let best = null;
-        for (const day of orderedDays(splitDays).filter((d) => !d.rest)) {
-          const score = (day.exercises || []).reduce((sum, item) => {
+        for (const day of orderedDays(splitDays)) {
+          const score = strengthItems(day, routines).reduce((sum, item) => {
             const exercise = exerciseIndex?.get(item.exerciseId);
             return sum + (groupOf(exercise) === muscle ? 2 : secondaryGroups(exercise).includes(muscle) ? 1 : 0);
           }, 0);
@@ -446,7 +447,7 @@ export function insights({ workouts = [], meals = [], bodyweights = [], settings
 
   // 11. Short rest on big compound lifts.
   const shortRest = new Set();
-  for (const day of orderedDays(splitDays)) for (const item of day.exercises || []) {
+  for (const day of orderedDays(splitDays)) for (const item of strengthItems(day, routines)) {
     const exercise = exerciseIndex?.get(item.exerciseId);
     if (isCompound(exercise) && item.restSec && item.restSec < 90) shortRest.add(exercise.name);
   }
@@ -475,8 +476,8 @@ export function insights({ workouts = [], meals = [], bodyweights = [], settings
       if (isPull(exercise)) pull += sets;
       else if (isPush(exercise)) push += sets;
     };
-    if (historyReady) for (const workout of recent) for (const entry of workout.entries || []) add(exerciseIndex?.get(entry.exerciseId), workingSets(entry).length / 2);
-    else for (const day of orderedDays(splitDays).filter((d) => !d.rest)) for (const item of day.exercises || []) add(exerciseIndex?.get(item.exerciseId), ((Number(item.targetSets) || 3) * 7) / orderedDays(splitDays).length);
+    if (historyReady) for (const workout of recent.filter((w) => countsForStrength(w.category))) for (const entry of workout.entries || []) add(exerciseIndex?.get(entry.exerciseId), workingSets(entry).length / 2);
+    else for (const day of orderedDays(splitDays)) for (const item of strengthItems(day, routines)) add(exerciseIndex?.get(item.exerciseId), ((Number(item.targetSets) || 3) * 7) / orderedDays(splitDays).length);
     if (push >= 10 && pull < push * 0.7) {
       cards.push({
         id: "balance",

@@ -816,6 +816,34 @@ test("a connection approved before the split tools keeps only what it agreed to"
   assert.equal((await phoneSync(app)).body.records.filter((r) => r.kind === "split").length, 0);
 });
 
+test("a multi-session split, its shared routine, occurrences and session workouts sync between devices unchanged", async () => {
+  const app = createApp({ store: new MemoryStore(), env });
+  const t = 1_700_000_000_000;
+  const day = {
+    id: "d_upper", kind: "splitDay", name: "Upper A", position: 0, updatedAt: t,
+    exercises: [{ exerciseId: "b_bench-press", targetSets: 3, repMin: 6, repMax: 8 }],
+    sessions: [{ id: "main", name: "Gym", category: "strength", required: true }, { id: "ses_home", name: "Home", category: "corrective", required: true, routineId: "rt_upper" }]
+  };
+  const routine = { id: "rt_upper", kind: "routine", name: "Upper correctives", category: "corrective", minutes: 25, exercises: [{ exerciseId: "b_plank", targetSets: 2, secMin: 20, secMax: 30 }], updatedAt: t };
+  const occurrence = { id: "o_test", kind: "occurrence", splitDayId: "d_upper", after: "start", openedAt: t, skipped: {}, later: {}, closedAt: null, updatedAt: t };
+  const workout = record("w_home", t, { splitDayId: "d_upper", sessionId: "ses_home", occurrenceId: "o_test", category: "corrective", startedAt: t, finishedAt: t + 1_200_000 });
+  const pushed = await phoneSync(app, [day, routine, occurrence, workout]);
+  assert.equal(pushed.status, 200);
+  assert.equal(pushed.body.accepted, 4, "routine and occurrence are known kinds");
+  const laptop = await phoneSync(app);
+  const byId = new Map(laptop.body.records.map((r) => [r.id, r]));
+  assert.deepEqual(byId.get("d_upper").sessions, day.sessions);
+  assert.deepEqual(byId.get("rt_upper").exercises, routine.exercises);
+  assert.equal(byId.get("o_test").splitDayId, "d_upper");
+  assert.equal(byId.get("w_home").occurrenceId, "o_test");
+  // The same occurrence written again by a second device (same derived id) stays one record.
+  const again = await phoneSync(app, [{ ...occurrence, skipped: { main: t + 5 }, updatedAt: t + 5 }]);
+  assert.equal(again.body.accepted, 1);
+  const after = (await phoneSync(app)).body.records.filter((r) => r.kind === "occurrence");
+  assert.equal(after.length, 1);
+  assert.deepEqual(after[0].skipped, { main: t + 5 });
+});
+
 test("a split Claude creates reaches the phone in the app's format and doesn't replace the current one", async () => {
   const app = createApp({ store: new MemoryStore(), env });
   const token = (await connectAt(app, CLAUDE)).tokens.access_token;

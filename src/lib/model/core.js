@@ -47,22 +47,6 @@ export const finished = (workouts) => live(workouts).filter((workout) => workout
 export const byNewest = (a, b) => (b.startedAt || 0) - (a.startedAt || 0);
 export const byOldest = (a, b) => (a.startedAt || 0) - (b.startedAt || 0);
 
-// A rotating split: whatever came after the last day you logged is next, so
-// doing a different day than suggested simply moves the cycle along.
-export function nextSplitDay(splitDays, workouts) {
-  const days = orderedDays(splitDays);
-  if (!days.length) return null;
-  const ids = new Set(days.map((day) => day.id));
-  const last = finished(workouts).filter((workout) => ids.has(workout.splitDayId)).sort(byNewest)[0];
-  const index = last ? (days.findIndex((day) => day.id === last.splitDayId) + 1) % days.length : 0;
-  return { day: days[index], index, count: days.length, lastDoneAt: lastDoneAt(days[index].id, workouts) };
-}
-
-export function lastDoneAt(splitDayId, workouts) {
-  const last = finished(workouts).filter((workout) => workout.splitDayId === splitDayId).sort(byNewest)[0];
-  return last ? last.startedAt : null;
-}
-
 export const isWorking = (set) => Boolean(set?.done) && set.type !== "warmup";
 
 // Whether any logged workout has a completed set of this exercise. Once it
@@ -298,31 +282,40 @@ export function startOfWeek(time = Date.now()) {
 
 export const newSet = (type = "working") => ({ id: uid("s"), weight: null, reps: null, type, done: false });
 
+// A workout entry for an exercise, from its prescription. Anything a split
+// prescribes beyond sets, reps and rest (instructions, time targets…) is copied
+// into `target`, so the workout keeps the plan it was done to after the split
+// changes.
 export function newEntry(exerciseId, target = {}, defaultRest = 120) {
   const count = Math.max(1, Number(target.targetSets) || 3);
+  const { exerciseId: _id, targetSets, repMin, repMax, restSec, supersetId, ...extra } = target || {};
   return {
     id: uid("e"),
     exerciseId,
-    repMin: target.repMin ?? null,
-    repMax: target.repMax ?? null,
-    restSec: target.restSec ?? defaultRest,
-    supersetId: target.supersetId ?? null,
+    repMin: repMin ?? null,
+    repMax: repMax ?? null,
+    restSec: restSec ?? defaultRest,
+    supersetId: supersetId ?? null,
     notes: "",
+    ...(Object.keys(extra).length ? { target: structuredClone(extra) } : {}),
     sets: Array.from({ length: count }, () => newSet())
   };
 }
 
-// A new workout from a split day: one empty row per target set.
-export function workoutFromDay(day, { now = Date.now(), defaultRest = 120 } = {}) {
+// A new workout from a split day (its main exercise list) or, with `session`,
+// one of its sessions: one empty row per target set. `extra` adds the session
+// and occurrence it belongs to.
+export function workoutFromDay(day, { now = Date.now(), defaultRest = 120, exercises = day?.exercises, name = day?.name, extra = {} } = {}) {
   return {
     id: uid("w"),
     kind: "workout",
     splitDayId: day?.id || null,
-    name: day?.name || "Workout",
+    name: name || "Workout",
     startedAt: now,
     finishedAt: null,
     notes: "",
-    entries: (day?.exercises || []).map((item) => newEntry(item.exerciseId, item, defaultRest))
+    ...extra,
+    entries: (exercises || []).map((item) => newEntry(item.exerciseId, item, defaultRest))
   };
 }
 

@@ -428,7 +428,8 @@ export function createMcp({ store, app = null }) {
     async get_splits() {
       const { splits, exercises } = await splitData();
       const current = splits.find((split) => split.current);
-      const next = nextSplitDay(current.days, await store.listKind("workout"));
+      const { workout: workouts, occurrence: occurrences, routine: routines } = await store.listKinds(["workout", "occurrence", "routine"]);
+      const next = nextSplitDay(current.days, workouts, occurrences, routines);
       return { current_split_id: current.id, next_day: next?.day.name || null, splits: splits.map((split) => publicSplit(split, exercises)) };
     },
     async get_exercises(args) {

@@ -18,12 +18,13 @@ import { ask, choose } from "@/lib/dialogs";
 import { haptic } from "@/lib/haptics.js";
 import { closePad, openPad, pad } from "@/lib/keypad.js";
 import {
-  dateKey, exerciseHistory, fromDateKey, isPersonalRecord, newEntry, newSet, nextInSuperset, personalRecords, placeholderFor,
+  dateKey, daySessions, MAIN_SESSION, exerciseHistory, fromDateKey, isPersonalRecord, newEntry, newSet, nextInSuperset, personalRecords, placeholderFor,
   previousEntry, splitDiff, stepProgress, suggestion, supersetLabels, uid, warmupSets, workoutSteps, workoutVolume, FIELDS, trackOf, cardioSeconds
 } from "@/lib/model.js";
 import { notify } from "@/lib/notify";
 import { back, go } from "@/lib/router.js";
-import { badgeList, exerciseIndex, exerciseName, records, remove, save, saveExerciseNote, sessions, settings, splitDays, update } from "@/lib/store.js";
+import { badgeList, exerciseIndex, exerciseName, records, remove, routines, save, saveExerciseNote, sessions, settings, splitDays, update } from "@/lib/store.js";
+import { saveSessionExercises } from "@/lib/actions.js";
 import { keepAwake, now, startRest, stopRest, unlockAudio } from "@/lib/timer.js";
 import * as format from "@/lib/format.js";
 import { useValue } from "@/lib/use-signal";
@@ -445,24 +446,29 @@ export function WorkoutPage({ id }: { id: string }) {
   );
 }
 
-// If the workout strayed from its split day, offer to make that the plan.
+// If the workout strayed from its session's plan, offer to make that the plan:
+// the day's list, the session's, or the shared routine's.
 async function offerSplitUpdate(workout: any) {
   const day = (splitDays.value as any[]).find((d) => d.id === workout?.splitDayId);
-  if (!day || day.rest) return;
-  const diff = splitDiff(day, workout, exerciseName);
+  if (!day) return;
+  const list = daySessions(day, routines.value);
+  const session = list.find((item: any) => item.id === (workout.sessionId || MAIN_SESSION));
+  if (!session) return;
+  const diff = splitDiff(session, workout, exerciseName);
   if (!diff.changes.length) return;
+  const name = session.routine ? session.routine.name : list.length > 1 || session.id !== MAIN_SESSION ? `${day.name} · ${session.name}` : day.name;
   const shown = diff.changes.slice(0, 4).join("\n") + (diff.changes.length > 4 ? `\nand ${diff.changes.length - 4} more` : "");
   const yes = await choose({
-    title: `Update ${day.name}?`,
-    message: `Make today's workout the plan for ${day.name}:\n${shown}`,
+    title: `Update ${name}?`,
+    message: `Make today's workout the plan for ${name}${session.routine ? " (on every day that uses it)" : ""}:\n${shown}`,
     actions: [
-      { label: `Update ${day.name}`, value: true, style: "primary" },
+      { label: `Update ${name}`, value: true, style: "primary" },
       { label: "Keep as is", value: false, style: "cancel" }
     ]
   });
   if (yes) {
-    await save({ ...day, exercises: diff.exercises });
-    notify(`${day.name} updated`);
+    await saveSessionExercises(day.id, session.id, diff.exercises);
+    notify(`${name} updated`);
   }
 }
 

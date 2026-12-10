@@ -2,6 +2,7 @@
 // muscles count half), daily volume, streaks, rings and the bodyweight average.
 
 import { byNewest, dateKey, finished, fromDateKey, orderedDays, setSeconds, startOfWeek, trackOf, workingSets, workoutSetCount, workoutVolume } from "./core.js";
+import { countsForStrength, MAIN_SESSION, strengthItems } from "./program.js";
 
 // ---------- weekly volume, consistency, bodyweight ----------
 
@@ -11,7 +12,7 @@ import { byNewest, dateKey, finished, fromDateKey, orderedDays, setSeconds, star
 export function muscleSets(workouts, exerciseIndex, from = 0, { indirect = false } = {}) {
   const counts = new Map();
   for (const workout of finished(workouts)) {
-    if (workout.rest || (workout.startedAt || 0) < from) continue;
+    if (workout.rest || (workout.startedAt || 0) < from || !countsForStrength(workout.category)) continue;
     for (const entry of workout.entries || []) {
       const exercise = exerciseIndex.get(entry.exerciseId);
       const muscle = groupOf(exercise) || "other";
@@ -109,11 +110,12 @@ export function cardioSeconds(workout, exerciseIndex = null) {
   return total;
 }
 
-// The last finished session of the same split day before this one.
+// The last finished workout of the same split day and session before this one.
 export function previousSession(workouts, workout) {
   if (!workout?.splitDayId) return null;
+  const session = workout.sessionId || MAIN_SESSION;
   return finished(workouts)
-    .filter((w) => !w.rest && w.id !== workout.id && w.splitDayId === workout.splitDayId && w.startedAt < workout.startedAt)
+    .filter((w) => !w.rest && w.id !== workout.id && w.splitDayId === workout.splitDayId && (w.sessionId || MAIN_SESSION) === session && w.startedAt < workout.startedAt)
     .sort(byNewest)[0] || null;
 }
 
@@ -177,15 +179,16 @@ export const VOLUME_RANGE = [10, 20];
 
 // Sets a week each muscle gets from your rotating split: every day's target
 // sets (plus half for assisted muscles), scaled from the rotation's length to
-// a 7-day week.
-export function splitWeeklySets(splitDays, exerciseIndex) {
+// a 7-day week. Only strength sessions count: corrective, mobility and
+// cardio sessions don't add hypertrophy volume.
+export function splitWeeklySets(splitDays, exerciseIndex, routines = []) {
   const days = orderedDays(splitDays);
   const out = new Map();
   if (!days.length) return out;
   const scale = 7 / days.length;
+  // Rest days without sessions have none; a rest day can still carry some.
   for (const day of days) {
-    if (day.rest) continue;
-    for (const item of day.exercises || []) {
+    for (const item of strengthItems(day, routines)) {
       const exercise = exerciseIndex?.get(item.exerciseId);
       if (!exercise || exercise.muscle === "cardio" || trackOf(exercise) === "cardio") continue;
       const sets = Math.max(1, Number(item.targetSets) || 3) * scale;
