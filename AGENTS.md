@@ -64,6 +64,7 @@ for social features, AI-sharing consent and the legal pages.
 | `src/lib/model/core.js`, `plates.js`, `workout.js`, `volume.js` | Records, splits, tracking types, history, PRs, progression, dates and `newer()`; plate math and warm-ups; supersets, focus steps and `splitDiff`; muscles, weekly sets, streaks and rings |
 | `src/lib/model/program.js` | Sessions per split day (`daySessions`), shared routines, training-day occurrences and the rotation (`programState`, `nextSplitDay`), `workoutFromSession` and `programSummary` |
 | `src/components/training-day.tsx` | A training day's session rows on Today, with the start/skip/later sheet |
+| `src/lib/model/assessments.js`, `src/pages/assessments.tsx` | Functional assessments (left/right measurements over time): `asymmetry()`, `assessmentSeries()`, `cleanAssessment()`, and the Assessments page linked from Progress |
 | `src/lib/model/nutrition.js`, `coach.js`, `analyzer.js`, `social.js` | Meals, micronutrients, weight trend, maintenance and targets; `coachingContext()` and `insights()`; `analyzeSplit()`/`applySplitEdit()`; units, `PRO_FEATURES`, badges, `profileSummary()`, leaderboard and name checks |
 | `src/lib/exercises.js` | Built-in exercise library, starter split templates, `MUSCLE_GROUPS`, `MUSCLES`, `EQUIPMENT` and `indexExercises()` (library plus stored overrides, used by the store, the Coach and the connector) |
 | `src/lib/timer.js`, `set-timer.js`, `format.js` | Rest and set timers, number and date formatting |
@@ -290,6 +291,15 @@ below for whatever area you touch.
   (`target`), so history keeps the plan it was done to. Merging stays
   whole-record: two devices skipping different sessions of one day offline at
   once keep only the newer skip.
+- Assessments are `assessment` records, one per measurement (`name`, `date`,
+  `unit` from `ASSESSMENT_UNITS`, `left`/`right`/`value`, `notes`,
+  `exerciseId`, `goal`), grouped by name. Write them through
+  `cleanAssessment()` in the app and the connector alike. Side differences are
+  the absolute difference plus a percentage of the larger side only for
+  ratio units when both sides are above zero; never diagnose or call a side
+  abnormal. They stay out of `profileSummary()` and out of the weekly AI
+  review (its consent doesn't cover them); the connector reads them only
+  under grant 2, which also gates `coachingContext().program`.
 - People find each other by username (`lift_users.username`: unique, lowercase,
   `USERNAME`/`usernameProblem()` in `model.js`, set through `/api/account`).
   Friendships (`lift_friends`, keyed by the two emails) start as a request and

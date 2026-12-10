@@ -3,7 +3,7 @@
 // through save/update/remove.
 import { computed, signal } from "@preact/signals-core";
 import { BUILT_IN, indexExercises } from "./exercises.js";
-import { badges, BARS, bodyweightId, dateKey, energyPlan, finished, insights, keepIfSame, listSplits, live, MAIN_SPLIT_NAME, newer, PLATES, profileSummary, programState, uid } from "./model.js";
+import { badges, BARS, bodyweightId, dateKey, energyPlan, finished, insights, keepIfSame, listSplits, live, MAIN_SPLIT_NAME, newer, PLATES, profileSummary, programState, assessmentSeries, uid } from "./model.js";
 import * as db from "./db.js";
 import { databaseName } from "./account.js";
 
@@ -45,6 +45,7 @@ const mealsAll = ofKind("meal");
 const reviewsAll = ofKind("coachReview");
 const routinesAll = ofKind("routine");
 const occurrencesAll = ofKind("occurrence");
+const assessmentsAll = ofKind("assessment");
 
 // Bar and plates default to the unit's standard set until you change them.
 export const settings = computed(() => {
@@ -63,6 +64,8 @@ export const workouts = computed(() => live(workoutsAll.value));
 // included in the raw list so programState can ignore them itself).
 export const routines = computed(() => live(routinesAll.value).sort((a, b) => String(a.name).localeCompare(String(b.name))));
 export const occurrences = occurrencesAll;
+// Assessments grouped by name, most recently measured first.
+export const assessments = computed(() => assessmentSeries(assessmentsAll.value));
 // Where the current split stands: today's training day and its sessions,
 // earlier days left unfinished. Null until the split has days.
 export const program = computed(() => programState({ days: splitDays.value, workouts: workoutsAll.value, occurrences: occurrencesAll.value, routines: routinesAll.value }));

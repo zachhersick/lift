@@ -6,7 +6,7 @@
 // split waits in the Split tab: only you can make one current.
 import { createHash } from "node:crypto";
 import { EQUIPMENT, indexExercises, MUSCLES } from "../src/lib/exercises.js";
-import { coachingContext, dateKeyIn, daySessions, dayTotals, energyPlan, EXERCISE_CATEGORIES, exerciseCategory, finished, findCurrentSplit, isUnilateral, listSplits, live, MAIN_SESSION, MAIN_SPLIT, MICROS, muscleGroup, nextSplitDay, programState, SESSION_CATEGORIES, SIDES, sidesOf, supersetLabels, trackOf, TRACKS, uid } from "../src/lib/model.js";
+import { assessmentSeries, ASSESSMENT_UNITS, cleanAssessment, coachingContext, dateKeyIn, daySessions, dayTotals, energyPlan, EXERCISE_CATEGORIES, exerciseCategory, finished, findCurrentSplit, isUnilateral, listSplits, live, MAIN_SESSION, MAIN_SPLIT, MICROS, muscleGroup, nextSplitDay, programState, SESSION_CATEGORIES, SIDES, sidesOf, supersetLabels, trackOf, TRACKS, uid } from "../src/lib/model.js";
 import { loadTrainingData } from "./coach.js";
 
 // Newest first: a client asking for something else gets the first.
@@ -140,6 +140,18 @@ const EXERCISE_FIELDS = {
 };
 const NEW_EXERCISES = { type: "array", maxItems: MAX_NEW_EXERCISES, description: "Exercises to add in the same call, referenced from prescriptions by exercise_ref. One with the same name as an existing exercise is reused instead.", items: { type: "object", properties: { ref: { type: "string", maxLength: 100 }, ...EXERCISE_FIELDS }, required: ["ref", "name", "muscle"] } };
 
+const ASSESSMENT_FIELDS = {
+  name: { type: "string", maxLength: 80, description: "e.g. Knee-to-wall dorsiflexion, Single-leg balance, Hip internal rotation." },
+  date: { type: "string", description: "YYYY-MM-DD it was measured. Defaults to today in the user's time zone." },
+  unit: { type: "string", enum: ASSESSMENT_UNITS, description: "cm, in, deg, s, reps, kg, lb or count for measurements; score for self-ratings like 0–10 stiffness or discomfort; % for percentages." },
+  left: { type: ["number", "null"], description: "Left side." },
+  right: { type: ["number", "null"], description: "Right side." },
+  value: { type: ["number", "null"], description: "A single value, for measurements without sides or alongside them." },
+  notes: { type: "string", maxLength: 1000 },
+  exercise_id: { type: "string", description: "The exercise it relates to, if any." },
+  goal: { type: "string", maxLength: 200, description: "The training goal it tracks, if any." }
+};
+
 export const TOOLS = [
   {
     name: "log_meal",
@@ -190,7 +202,7 @@ export const TOOLS = [
     name: "get_coaching_context",
     title: "Get coaching context",
     description:
-      "A summary of the user's last weeks from Lift: weekly calories and protein, logged days, workouts, sets and volume, bodyweight trend against their goal (cut, maintain or lean bulk), measured maintenance calories, and their main lifts' estimated 1RM progress and stalls. Use it to give advice on eating and training for progressive overload.",
+      "A summary of the user's last weeks from Lift: weekly calories and protein, logged days, strength sessions, sets and volume, bodyweight trend against their goal (cut, maintain or lean bulk), measured maintenance calories, and their main lifts' estimated 1RM progress and stalls. `program` adds the training day they're on and what's left, recent sessions, required and optional adherence, gym and corrective frequency, cardio minutes, left/right comparisons on unilateral exercises, recent assessments, and discomfort or technique notes. Strength and corrective work are reported apart: more corrective work isn't better on its own, and side differences aren't a diagnosis. Use it to give advice on eating and training.",
     inputSchema: { type: "object", properties: { weeks: { type: "integer", minimum: 1, maximum: 12, description: "How many weeks, default 4." } } },
     annotations: { readOnlyHint: true, openWorldHint: false }
   },
@@ -293,14 +305,36 @@ export const TOOLS = [
       }
     },
     annotations: { readOnlyHint: true, openWorldHint: false }
+  },
+  {
+    name: "get_assessments",
+    title: "Get assessments",
+    description:
+      "The user's assessments: functional measurements taken outside workouts (knee-to-wall dorsiflexion, single-leg balance time, hip rotation, self-rated stiffness…), grouped by name, each measurement with left, right and/or a single value, the absolute difference between sides and, for units with a true zero when both sides are above zero, the difference as a percentage of the larger side. Also the change since the previous and first measurement. These are numbers only: don't diagnose a condition or call a side abnormal. Read only.",
+    inputSchema: { type: "object", properties: { name: { type: "string", maxLength: 80, description: "Only this assessment." } } },
+    annotations: { readOnlyHint: true, openWorldHint: false }
+  },
+  {
+    name: "create_assessment",
+    title: "Create assessment",
+    description: "Record an assessment the user has actually measured and told you: a name (reuse the same name to repeat an assessment), date, unit, and left and right values, a single value, or both. Don't invent measurements. Pass `ref` so a retry doesn't record it twice.",
+    inputSchema: { type: "object", properties: { ...ASSESSMENT_FIELDS, ref: { type: "string", maxLength: 100, description: "Idempotency key for this measurement." } }, required: ["name"] },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false }
+  },
+  {
+    name: "update_assessment",
+    title: "Update assessment",
+    description: "Correct a recorded assessment (from get_assessments). Only the fields given change; pass null to clear a side or value.",
+    inputSchema: { type: "object", properties: { id: { type: "string" }, ...ASSESSMENT_FIELDS }, required: ["id"] },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false }
   }
 ];
 
 // What a connection needs to have approved before it gets these tools: the
 // split tools came with the assistant (`a`) on the token, and these with
 // grant 2 (`g`, see GRANT in oauth.js).
-const SPLIT_TOOLS = new Set(["get_splits", "get_exercises", "create_exercise", "create_split", "update_split", "save_routine", "get_current_training_day", "get_training_history"]);
-export const PROGRAM_TOOLS = new Set(["save_routine", "get_current_training_day", "get_training_history"]);
+const SPLIT_TOOLS = new Set(["get_splits", "get_exercises", "create_exercise", "create_split", "update_split", "save_routine", "get_current_training_day", "get_training_history", "get_assessments", "create_assessment", "update_assessment"]);
+export const PROGRAM_TOOLS = new Set(["save_routine", "get_current_training_day", "get_training_history", "get_assessments", "create_assessment", "update_assessment"]);
 const UPGRADE = "This connection was approved before Lift could share training history and assessments. Remove the connector and add it again to allow them.";
 
 const rpcError = (code, message) => Object.assign(new Error(message), { rpc: code });
@@ -640,6 +674,8 @@ function publicItems(items, exercises) {
   );
 }
 
+const publicAssessment = (record) => compact({ id: record.id, name: record.name, date: record.date, unit: record.unit || undefined, left: record.left, right: record.right, value: record.value, notes: record.notes, exercise_id: record.exerciseId, goal: record.goal });
+
 const publicRoutine = (routine, exercises) => compact({ id: routine.id, name: routine.name, category: routine.category, minutes: routine.minutes, description: routine.description, instructions: routine.instructions, exercises: publicItems(routine.exercises || [], exercises) });
 
 function publicSplit(split, exercises, routines = new Map()) {
@@ -795,7 +831,12 @@ export function createMcp({ store, app = null, grant = 1 }) {
     async get_coaching_context(args, now) {
       const loaded = await loadTrainingData(store);
       const weeks = Math.min(12, Math.max(1, Math.round(Number(args.weeks) || 4)));
-      return coachingContext({ ...loaded, now, dayOf: (t) => dateKeyIn(t, loaded.timeZone), weeks });
+      const context = coachingContext({ ...loaded, now, dayOf: (t) => dateKeyIn(t, loaded.timeZone), weeks });
+      // The program block (sessions, side-by-side numbers, assessments,
+      // discomfort notes) came with grant 2; older connections keep the summary
+      // they approved.
+      if (grant < 2) delete context.program;
+      return context;
     },
     async get_splits() {
       const { splits, exercises, routines } = await splitData();
@@ -923,6 +964,64 @@ export function createMcp({ store, app = null, grant = 1 }) {
         unfinished: state.unfinished.map(describe),
         how_it_works: "The day moves on once its required sessions are done (a finished workout) or skipped in the app; optional sessions never hold it up. Only the user logs, skips or finishes sessions."
       };
+    },
+    async get_assessments(args) {
+      const records = await store.listKind("assessment");
+      const key = args.name ? String(args.name).trim().toLowerCase() : "";
+      const groups = assessmentSeries(records).filter((group) => !key || group.key === key.replace(/\s+/g, " "));
+      return {
+        assessments: groups.map((group) => ({
+          name: group.name,
+          unit: group.unit,
+          measurements: group.points.map((point) =>
+            compact({
+              id: point.id,
+              date: point.date,
+              left: point.left ?? undefined,
+              right: point.right ?? undefined,
+              value: point.value ?? undefined,
+              difference: point.asymmetry.difference ?? undefined,
+              percent_of_larger_side: point.asymmetry.percent ?? undefined,
+              notes: point.notes || undefined,
+              exercise_id: point.exerciseId || undefined,
+              goal: point.goal || undefined
+            })
+          ),
+          since_previous: group.sinceLast,
+          since_first: group.sinceFirst
+        })),
+        how_to_read: "difference is |left − right|; percent_of_larger_side divides it by the larger side, only for units with a true zero when both sides are above zero. These describe the numbers; they don't say a side is abnormal."
+      };
+    },
+    async create_assessment(args, now) {
+      const settings = (await store.get("settings")) || {};
+      const date = readDate(args.date) || dateKeyIn(now, settings.timeZone || "UTC");
+      const { record, error } = cleanAssessment({ ...args, date, exerciseId: args.exercise_id }, {});
+      if (error) throw toolError(error);
+      if (record.exerciseId) {
+        const { exercises } = await splitData();
+        if (!exercises.get(record.exerciseId)) throw toolError(`No exercise with id "${record.exerciseId}". Use get_exercises.`);
+      }
+      const id = args.ref ? fromRef("as", `assessment|${clean(args.ref, 100)}`) : uid("as");
+      const existing = await store.get(id);
+      if (existing && !existing.deleted) return { assessment: publicAssessment(existing), already_existed: true };
+      // Deleted by the user since: a retry doesn't bring it back.
+      if (existing?.deleted) return { already_existed: true, deleted: true, note: "The user deleted this measurement in Lift." };
+      const saved = await write({ id, ...record, source: app || "chatgpt", deleted: false }, now);
+      return { assessment: publicAssessment(saved), already_existed: false };
+    },
+    async update_assessment(args, now) {
+      const current = await store.get(String(args.id || ""));
+      if (!current || current.kind !== "assessment" || current.deleted) throw toolError("No assessment with that id. Use get_assessments to find it.");
+      const merged = { ...current };
+      for (const field of ["name", "unit", "left", "right", "value", "notes", "goal"]) if (args[field] !== undefined) merged[field] = args[field];
+      if (args.exercise_id !== undefined) merged.exerciseId = args.exercise_id;
+      if (args.date !== undefined) merged.date = readDate(args.date) || current.date;
+      const { record, error } = cleanAssessment(merged);
+      if (error) throw toolError(error);
+      if (args.exercise_id !== undefined && args.exercise_id !== null && !(await splitData()).exercises.get(record.exerciseId)) throw toolError(`No exercise with id "${args.exercise_id}". Use get_exercises.`);
+      const saved = await write({ id: current.id, ...record, source: current.source, deleted: false }, now);
+      return { assessment: publicAssessment(saved) };
     },
     async get_training_history(args, now) {
       const { exercises, settings } = await splitData();

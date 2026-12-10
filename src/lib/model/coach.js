@@ -3,7 +3,8 @@
 // `area` and a `source`; keep the Coach page reference list in step.
 
 import { dateKey, e1rm, exerciseHistory, exerciseCategory, finished, live, mean, orderedDays, trackOf, trend, workingSets, workoutSetCount, workoutVolume } from "./core.js";
-import { countsForStrength, nextSplitDay, strengthItems } from "./program.js";
+import { countsForStrength, nextSplitDay, programState, STRENGTH_CATEGORIES, strengthItems } from "./program.js";
+import { assessmentSeries, asymmetry } from "./assessments.js";
 import { DAY_MS, RATE_BANDS, dailyIntake, dayTotals, energyPlan, microAverages, rateStatus, shiftDateKey, weightRate } from "./nutrition.js";
 import { GO_TO, MAIN_MUSCLES, VOLUME_RANGE, cardioSeconds, groupOf, isCompound, isPull, isPush, lifting, muscleSets, secondaryGroups, splitWeeklySets } from "./volume.js";
 
@@ -64,7 +65,7 @@ export function liftsThisWeek(workouts, now = Date.now()) {
 // Coach rules read, what assistants get from the connector and what the weekly
 // AI review is written from. `dayOf` turns a time into a date key (the
 // server passes one in your time zone).
-export function coachingContext({ workouts = [], meals = [], bodyweights = [], settings = {}, exerciseIndex = null, splitDays = [], splitName = null, occurrences = [], routines = [], now = Date.now(), dayOf = dateKey, weeks = 4 } = {}) {
+export function coachingContext({ workouts = [], meals = [], bodyweights = [], settings = {}, exerciseIndex = null, splitDays = [], splitName = null, occurrences = [], routines = [], assessments = [], now = Date.now(), dayOf = dateKey, weeks = 4 } = {}) {
   const twoWeeks = finished(workouts).filter((workout) => !workout.rest && countsForStrength(workout.category) && workout.startedAt >= now - 14 * DAY_MS && workout.startedAt <= now);
   const today = dayOf(now);
   const plan = energyPlan(meals, bodyweights, settings, today);
@@ -118,6 +119,7 @@ export function coachingContext({ workouts = [], meals = [], bodyweights = [], s
     },
     lifts: liftProgress(workouts, exerciseIndex, { now }).map(({ lastDate, exerciseId, ...row }) => ({ ...row, lastDone: dayOf(lastDate) })),
     currentSplit: splitName,
+    program: programContext({ workouts, occurrences, routines, splitDays, assessments, exerciseIndex, now, dayOf, weeks }),
     nextWorkout: next?.day ? (next.day.rest ? "Rest day" : next.day.name) : null
   };
 }
@@ -165,6 +167,113 @@ function onTarget(day, targets) {
   const ratio = day.calories / targets.calories;
   const calories = targets.goal === "leanBulk" ? ratio >= 0.95 && ratio <= 1.15 : targets.goal === "cut" ? ratio >= 0.8 && ratio <= 1.05 : ratio >= 0.9 && ratio <= 1.1;
   return calories && (!targets.protein || day.protein >= targets.protein * 0.9);
+}
+
+// ---------- program context ----------
+
+// The program side of the coaching context: the training day you're on and
+// what's left, recent sessions, required and optional adherence, how often
+// each kind of session happens, cardio minutes, left/right comparisons on
+// unilateral exercises, recent assessments and discomfort or technique notes.
+// Strength and corrective work are reported apart, and more corrective work is
+// never scored as better.
+export function programContext({ workouts = [], occurrences = [], routines = [], splitDays = [], assessments = [], exerciseIndex = null, now = Date.now(), dayOf = dateKey, weeks = 4 } = {}) {
+  const from = now - weeks * 7 * DAY_MS;
+  const state = programState({ days: splitDays, workouts, occurrences, routines });
+  const done = finished(workouts).filter((w) => !w.rest && w.startedAt >= from && w.startedAt <= now).sort((a, b) => b.startedAt - a.startedAt);
+  const minutes = (w) => Math.max(0, Math.round((w.finishedAt - w.startedAt) / 60000));
+  const nameOf = (id) => exerciseIndex?.get(id)?.name || "Unknown exercise";
+
+  const byCategory = {};
+  for (const w of done) {
+    const row = (byCategory[w.category || "strength"] ||= { sessions: 0, minutes: 0 });
+    row.sessions += 1;
+    row.minutes += minutes(w);
+  }
+  const cardioMinutes = done.reduce((sum, w) => sum + ((w.category || "strength") === "cardio" ? minutes(w) : cardioSeconds(w, exerciseIndex) / 60), 0);
+
+  // Adherence over the days opened in the window: done, skipped, put off or
+  // still open, required and optional apart.
+  const opened = state ? state.history.filter((o) => !o.legacy && (o.openedAt || 0) >= from) : [];
+  const tally = (required) => {
+    const rows = opened.flatMap((o) => o.sessions.filter((row) => row.session.required === required));
+    const count = (status) => rows.filter((row) => row.status === status).length;
+    return { planned: rows.length, done: count("done"), skipped: count("skipped"), later: count("later"), open: count("remaining") + count("active") };
+  };
+
+  // Each unilateral exercise's best set per side, latest session against the
+  // first in the window: e1RM for loaded strength work, else reps or seconds.
+  const sides = new Map();
+  for (const w of [...done].reverse()) {
+    for (const entry of w.entries || []) {
+      const sets = workingSets(entry).filter((set) => set.side);
+      if (!sets.length) continue;
+      const exercise = exerciseIndex?.get(entry.exerciseId);
+      const loaded = trackOf(exercise) === "strength" && exerciseCategory(exercise) === "strength" && sets.some((set) => Number(set.weight) > 0);
+      const measure = loaded ? "e1rm" : trackOf(exercise) === "strength" ? "reps" : "seconds";
+      const best = (side) => {
+        const list = sets.filter((set) => set.side === side);
+        if (!list.length) return null;
+        const score = (set) => (measure === "e1rm" ? e1rm(set.weight, set.reps) : measure === "reps" ? Number(set.reps) || 0 : Number(set.seconds) || 0);
+        return Math.round(Math.max(...list.map(score)) * 10) / 10;
+      };
+      const point = { date: dayOf(w.startedAt), left: best("L"), right: best("R") };
+      // One row per exercise and measure, so reps never compare with e1RM.
+      const key = `${entry.exerciseId}|${measure}`;
+      const row = sides.get(key) || { exercise: nameOf(entry.exerciseId), measure, first: point, latest: point, sessions: 0 };
+      row.latest = point;
+      row.sessions += 1;
+      sides.set(key, row);
+    }
+  }
+  // Every measure here has a true zero, so a percentage of the larger side is fair.
+  const unit = (measure) => (measure === "seconds" ? "s" : measure === "e1rm" ? "kg" : "reps");
+
+  const notes = [];
+  for (const w of done) {
+    for (const entry of w.entries || []) {
+      if (entry.notes) notes.push({ date: dayOf(w.startedAt), exercise: nameOf(entry.exerciseId), note: entry.notes });
+      for (const set of entry.sets || []) {
+        if (!set.done || (!set.note && !(Number(set.discomfort) > 0))) continue;
+        notes.push({ date: dayOf(w.startedAt), exercise: nameOf(entry.exerciseId), ...(set.side ? { side: set.side === "L" ? "left" : "right" } : {}), ...(Number(set.discomfort) > 0 ? { discomfort: Number(set.discomfort) } : {}), ...(set.note ? { note: set.note } : {}) });
+      }
+    }
+  }
+
+  return {
+    currentDay: state
+      ? {
+          name: state.current.day.name,
+          position: state.current.index + 1,
+          of: state.count,
+          started: !state.current.virtual,
+          sessions: state.current.sessions.map((row) => ({ name: row.session.name, category: row.session.category, required: row.session.required, status: row.status })),
+          unfinishedDays: state.unfinished.map((o) => ({ name: o.day.name, left: o.remaining.map((row) => row.session.name) }))
+        }
+      : null,
+    recentSessions: done.slice(0, 10).map((w) => ({ date: dayOf(w.startedAt), name: w.name, category: w.category || "strength", minutes: minutes(w) })),
+    adherence: opened.length ? { days: opened.length, required: tally(true), optional: tally(false) } : null,
+    sessionsByCategory: byCategory,
+    gymSessionsPerWeek: Math.round((STRENGTH_CATEGORIES.reduce((sum, category) => sum + (byCategory[category]?.sessions || 0), 0) / weeks) * 10) / 10,
+    correctiveSessionsPerWeek: Math.round((((byCategory.corrective?.sessions || 0) + (byCategory.mobility?.sessions || 0)) / weeks) * 10) / 10,
+    cardioMinutesPerWeek: Math.round(cardioMinutes / weeks),
+    sportSessions: byCategory.sport?.sessions || 0,
+    sideBySide: [...sides.values()].map((row) => ({ exercise: row.exercise, measure: row.measure, sessions: row.sessions, first: row.first, latest: row.latest, difference: asymmetry(row.latest.left, row.latest.right, unit(row.measure)) })),
+    assessments: assessmentSeries(assessments).slice(0, 12).map((group) => ({
+      name: group.name,
+      unit: group.unit,
+      date: group.latest.date,
+      ...(group.latest.left !== null ? { left: group.latest.left } : {}),
+      ...(group.latest.right !== null ? { right: group.latest.right } : {}),
+      ...(group.latest.value !== null ? { value: group.latest.value } : {}),
+      difference: group.latest.asymmetry.difference === null ? null : { absolute: group.latest.asymmetry.difference, percentOfLargerSide: group.latest.asymmetry.percent },
+      sinceLast: group.sinceLast,
+      measurements: group.points.length,
+      ...(group.latest.notes ? { notes: group.latest.notes } : {})
+    })),
+    notes: notes.slice(0, 12),
+    readMe: "Describes the numbers only: differences between sides aren't a diagnosis, and more corrective work isn't better on its own."
+  };
 }
 
 // The Coach: insight cards from your eating and training together. Each

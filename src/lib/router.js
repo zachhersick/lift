@@ -1,5 +1,5 @@
 // Hash routes: #/today, #/workout/<id>, #/history, #/history/<id>,
-// #/progress, #/exercise/<id>, #/bodyweight, #/nutrition, #/coach, #/split,
+// #/progress, #/exercise/<id>, #/bodyweight, #/assessments, #/nutrition, #/coach, #/split,
 // #/split/<id>, #/profile, #/friend/<email>, #/settings.
 import { signal } from "@preact/signals-core";
 

@@ -1,6 +1,6 @@
 // Progress: training volume over time, bodyweight, and every exercise with
 // its trend; the exercise page swipes between charts and lists records.
-import { ArrowDownRight, ArrowRight, ArrowUpRight, ChevronRight, Dumbbell, GraduationCap, NotebookPen, Plus, Scale, Search, Trash2, Utensils } from "lucide-react";
+import { ArrowDownRight, ArrowRight, ArrowUpRight, ChevronRight, Dumbbell, GraduationCap, NotebookPen, Plus, Ruler, Scale, Search, Trash2, Utensils } from "lucide-react";
 import { motion } from "motion/react";
 import { useMemo, useState } from "react";
 import MetricCard from "@/components/kokonutui/metric-card";
@@ -10,9 +10,9 @@ import { EditExerciseSheet } from "@/components/exercise-picker";
 import { Card, Empty, FadeIn, Page, Row, Section, Segmented, StatTiles, TopBar } from "@/components/kit";
 import { Button } from "@/components/ui/button";
 import { ask } from "@/lib/dialogs";
-import { dateKey, exerciseHistory, finished, muscleGroup, personalRecords, trackOf, trend, workingSets } from "@/lib/model.js";
+import { dateKey, exerciseHistory, finished, fromDateKey, muscleGroup, personalRecords, trackOf, trend, workingSets } from "@/lib/model.js";
 import { go } from "@/lib/router.js";
-import { bodyweights, coach, exerciseIndex, maintenance, remove, sessions, settings } from "@/lib/store.js";
+import { assessments, bodyweights, coach, exerciseIndex, maintenance, remove, sessions, settings } from "@/lib/store.js";
 import * as format from "@/lib/format.js";
 import { useValue } from "@/lib/use-signal";
 import { cn } from "@/lib/utils";
@@ -70,6 +70,7 @@ export function Progress() {
   const list = useValue(sessions) as any[];
   const index = useValue(exerciseIndex) as Map<string, any>;
   const entries = useValue(bodyweights) as any[];
+  const tests = useValue(assessments) as any[];
   const s = useValue(settings) as any;
   const [query, setQuery] = useState("");
   const series = useVolumeSeries();
@@ -108,6 +109,16 @@ export function Progress() {
             <span className="text-[20px] font-medium tabular">{latest ? `${format.weight(latest.weight)} ${s.unit}` : "Not logged yet"}</span>
           </span>
           <Sparkline values={[...entries].reverse().slice(-14).map((e) => e.weight)} />
+        </button>
+      </FadeIn>
+      <FadeIn delay={0.055}>
+        <button className="surface flex w-full items-center gap-4 rounded-2xl p-4 text-left" onClick={() => go("assessments")} type="button">
+          <Ruler className="size-5 shrink-0 text-muted-foreground" strokeWidth={1.75} />
+          <span className="flex min-w-0 flex-1 flex-col">
+            <span className="text-[13px] text-muted-foreground">Assessments</span>
+            <span className="truncate text-[17px] font-medium">{tests.length ? `${tests[0].name} · ${format.shortDate(fromDateKey(tests[0].latest.date))}` : "Track range, balance and more"}</span>
+          </span>
+          <ChevronRight className="size-[18px] text-muted-foreground/60" strokeWidth={1.75} />
         </button>
       </FadeIn>
       <FadeIn delay={0.06}>

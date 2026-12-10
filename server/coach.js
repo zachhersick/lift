@@ -17,18 +17,24 @@ Format: plain text, no markdown headings, bold or tables. Open with one sentence
 // Everything the Coach reads, straight from the store. Only the current
 // split's days: the others aren't what you're training.
 export async function loadTrainingData(store) {
-  const [{ meal: meals, bodyweight: bodyweights, workout: workouts, exercise: exercises, splitDay: splitDays, split: splits, routine: routines, occurrence: occurrences }, settingsDoc] = await Promise.all([
-    store.listKinds(["meal", "bodyweight", "workout", "exercise", "splitDay", "split", "routine", "occurrence"]),
+  const [{ meal: meals, bodyweight: bodyweights, workout: workouts, exercise: exercises, splitDay: splitDays, split: splits, routine: routines, occurrence: occurrences, assessment: assessments }, settingsDoc] = await Promise.all([
+    store.listKinds(["meal", "bodyweight", "workout", "exercise", "splitDay", "split", "routine", "occurrence", "assessment"]),
     store.get("settings")
   ]);
   const split = findCurrentSplit(splits, splitDays, settingsDoc || {});
-  return { meals, bodyweights, settings: settingsDoc || {}, timeZone: settingsDoc?.timeZone || "UTC", workouts, exerciseIndex: indexExercises(exercises), splitDays: split.days, splitName: split.name, splitId: split.id, routines: routines || [], occurrences: occurrences || [] };
+  return { meals, bodyweights, settings: settingsDoc || {}, timeZone: settingsDoc?.timeZone || "UTC", workouts, exerciseIndex: indexExercises(exercises), splitDays: split.days, splitName: split.name, splitId: split.id, routines: routines || [], occurrences: occurrences || [], assessments: assessments || [] };
 }
 
 export async function writeReview({ store, apiKey, client = null, now = Date.now() }) {
   const data = await loadTrainingData(store);
   const dayOf = (time) => dateKeyIn(time, data.timeZone);
-  const context = coachingContext({ ...data, now, dayOf, weeks: 6 });
+  // The review's consent covers workouts, meals, weigh-ins and targets, so
+  // only these training parts of the program go (an allowlist: anything added
+  // to the program later stays out until it's listed here). Assessments and
+  // discomfort or technique notes never do.
+  const full = coachingContext({ ...data, now, dayOf, weeks: 6 });
+  const REVIEW_PROGRAM = ["currentDay", "recentSessions", "adherence", "sessionsByCategory", "gymSessionsPerWeek", "correctiveSessionsPerWeek", "cardioMinutesPerWeek", "sportSessions", "sideBySide"];
+  const context = full.program ? { ...full, program: Object.fromEntries(REVIEW_PROGRAM.map((key) => [key, full.program[key]])) } : full;
   const { headline, cards } = insights({ ...data, now, dayOf });
   if (!data.workouts.length && !data.meals.length) throw httpError(409, "Log some workouts or meals first.");
 
