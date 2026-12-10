@@ -8,7 +8,7 @@ import {
 } from "../src/lib/model.js";
 import { BUILT_IN, slug, TEMPLATES } from "../src/lib/exercises.js";
 import { findCurrentSplit, fromAssistant, listSplits, MAIN_SPLIT, MAIN_SPLIT_NAME, splitIdOf } from "../src/lib/model.js";
-import { assessmentSeries, asymmetry, cleanAssessment } from "../src/lib/model.js";
+import { assessmentSeries, asymmetry, cleanAssessment, programContext } from "../src/lib/model.js";
 import { countsForVolume, entrySetCount, entrySide, exerciseCategory, liftProgress, newEntry, sideRows, TRACKS, workoutSetCount } from "../src/lib/model.js";
 import { copySessions, daySessions, MAIN_SESSION, newer, occurrenceId, occurrencePlan, programState, programSummary, storedSessions, strengthItems, workoutFromSession } from "../src/lib/model.js";
 
@@ -1553,7 +1553,7 @@ test("repeated assessments group by name and compare against earlier measurement
   assert.equal(knee.latest.asymmetry.percent, Math.round((0.5 / 11.5) * 1000) / 10);
   assert.equal(series[1].sinceLast, null, "one measurement has nothing to compare with");
   assert.equal(cleanAssessment({ name: "x", date: "2026-01-01" }).error, "Give left and right, a single value, or both.");
-  assert.equal(cleanAssessment({ name: "x", date: "1/1/26", value: 1 }).error, "date must be YYYY-MM-DD.");
+  assert.equal(cleanAssessment({ name: "x", date: "1/1/26", value: 1 }).error, "date must be a real date, YYYY-MM-DD.");
   assert.match(cleanAssessment({ name: "x", date: "2026-01-01", value: 1, unit: "furlongs" }).error, /unit must be one of/);
   assert.deepEqual(cleanAssessment({ name: " Hip IR ", date: "2026-01-01", left: "35", right: 40.123, unit: "deg", notes: "" }).record, { kind: "assessment", name: "Hip IR", date: "2026-01-01", unit: "deg", left: 35, right: 40.12 });
 });
@@ -1584,4 +1584,31 @@ test("the coaching context reports the program, side-by-side numbers, assessment
   assert.match(program.readMe, /aren't a diagnosis/);
   assert.equal(context.lifts.some((lift) => lift.name === balance.name), false, "no e1RM for a balance hold");
   assert.ok(gym);
+});
+
+test("assessment review fixes: entry order on one day, units, real dates and plain numbers", () => {
+  const a = (id, date, left, extra = {}) => ({ id, kind: "assessment", name: "Balance", date, unit: "s", left, right: left, ...extra });
+  const [group] = assessmentSeries([a("z_first", "2026-05-01", 20, { updatedAt: 1 }), a("a_second", "2026-05-01", 30, { updatedAt: 2 })]);
+  assert.equal(group.latest.left, 30, "the later entry is the latest, whatever its id");
+  const [mixed] = assessmentSeries([{ id: "1", kind: "assessment", name: "Reach", date: "2026-01-01", unit: "cm", value: 20 }, { id: "2", kind: "assessment", name: "Reach", date: "2026-02-01", unit: "in", value: 8 }]);
+  assert.equal(mixed.sinceLast, null, "no change between cm and inches");
+  assert.match(cleanAssessment({ name: "x", date: "2026-13-45", value: 1 }).error, /real date/);
+  assert.match(cleanAssessment({ name: "x", date: "2026-02-30", value: 1 }).error, /real date/);
+  assert.equal(cleanAssessment({ name: "x", date: "2026-01-01", left: "  " }).error, "Give left and right, a single value, or both.", "blank isn't zero");
+  assert.match(cleanAssessment({ name: "x", date: "2026-01-01", value: "0x10" }).error, /must be a number/);
+  assert.match(cleanAssessment({ name: "x", date: "2026-01-01", value: true }).error, /must be a number/);
+  assert.equal(cleanAssessment({ name: "x", date: "2026-01-01", value: " -2.5 " }).record.value, -2.5);
+});
+
+test("side-by-side rows keep one measure: bodyweight sessions don't compare with loaded ones", async () => {
+  const { indexExercises } = await import("../src/lib/exercises.js");
+  const squat = { id: "x_bss", name: "Bulgarian split squat", muscle: "quads", track: "strength", sides: "alternating" };
+  const index = indexExercises([{ kind: "exercise", ...squat }]);
+  const now = 40 * 86_400_000;
+  const s = (side, weight, reps) => ({ ...set(weight, reps), side });
+  const workouts = [workout("a", now - 3 * 86_400_000, null, [entry(squat.id, [s("L", 0, 12), s("R", 0, 10)])]), workout("b", now - 86_400_000, null, [entry(squat.id, [s("L", 20, 8), s("R", 20, 8)])])];
+  const rows = programContext({ workouts, exerciseIndex: index, now }).sideBySide;
+  assert.deepEqual(rows.map((row) => [row.measure, row.sessions]).sort(), [["e1rm", 1], ["reps", 1]]);
+  const custom = workout("c", now - 2 * 86_400_000, null, [], { category: "custom" });
+  assert.equal(programContext({ workouts: [...workouts, custom], exerciseIndex: index, now }).gymSessionsPerWeek, Math.round((3 / 4) * 10) / 10, "custom sessions count as gym sessions, as elsewhere");
 });

@@ -1005,6 +1005,8 @@ export function createMcp({ store, app = null, grant = 1 }) {
       const id = args.ref ? fromRef("as", `assessment|${clean(args.ref, 100)}`) : uid("as");
       const existing = await store.get(id);
       if (existing && !existing.deleted) return { assessment: publicAssessment(existing), already_existed: true };
+      // Deleted by the user since: a retry doesn't bring it back.
+      if (existing?.deleted) return { already_existed: true, deleted: true, note: "The user deleted this measurement in Lift." };
       const saved = await write({ id, ...record, source: app || "chatgpt", deleted: false }, now);
       return { assessment: publicAssessment(saved), already_existed: false };
     },
@@ -1017,6 +1019,7 @@ export function createMcp({ store, app = null, grant = 1 }) {
       if (args.date !== undefined) merged.date = readDate(args.date) || current.date;
       const { record, error } = cleanAssessment(merged);
       if (error) throw toolError(error);
+      if (args.exercise_id !== undefined && args.exercise_id !== null && !(await splitData()).exercises.get(record.exerciseId)) throw toolError(`No exercise with id "${args.exercise_id}". Use get_exercises.`);
       const saved = await write({ id: current.id, ...record, source: current.source, deleted: false }, now);
       return { assessment: publicAssessment(saved) };
     },

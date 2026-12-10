@@ -75,7 +75,10 @@ function AssessmentDetail({ group, onAdd, onEdit }: { group: any; onAdd: () => v
     <>
       {group.points.length > 1 ? (
         <Card className="p-3">
-          {sided ? <LineChart caption="Left, with right in the lighter line" decimals={1} height={170} points={left} secondary={right} unit={group.unit === "deg" ? "°" : group.unit} /> : <LineChart caption="Latest" decimals={1} height={170} points={single} unit={group.unit === "deg" ? "°" : group.unit} />}
+          {sided ? (
+            <LineChart caption={left.length && right.length ? "Left, with right in the lighter line" : left.length ? "Left" : "Right"} decimals={1} height={170} points={left.length ? left : right} secondary={left.length ? right : []} unit={group.unit === "deg" ? "°" : group.unit} />
+          ) : null}
+          {single.length > 1 || (!sided && single.length) ? <LineChart caption={sided ? "Single value" : "Latest"} decimals={1} height={170} points={single} unit={group.unit === "deg" ? "°" : group.unit} /> : null}
         </Card>
       ) : (
         <p className="px-1 text-[14px] text-muted-foreground">Measure it again to see a trend.</p>

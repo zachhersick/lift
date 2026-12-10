@@ -56,18 +56,21 @@ export function assessmentSeries(records = []) {
       exerciseId: record.exerciseId || null,
       goal: record.goal || "",
       unit: record.unit || group.unit,
+      updatedAt: record.updatedAt || 0,
       asymmetry: asymmetry(record.left, record.right, record.unit || group.unit)
     });
     groups.set(key, group);
   }
+  // Only between measurements in the same unit: cm against inches says nothing.
   const change = (a, b) => {
-    if (!a || !b || a === b) return null;
+    if (!a || !b || a === b || (a.unit || "") !== (b.unit || "")) return null;
     const delta = (field) => (a[field] !== null && b[field] !== null ? round(b[field] - a[field], 2) : null);
     return { left: delta("left"), right: delta("right"), value: delta("value"), from: a.date, to: b.date };
   };
   return [...groups.values()]
     .map((group) => {
-      const points = group.points.sort((a, b) => String(a.date).localeCompare(String(b.date)) || String(a.id).localeCompare(String(b.id)));
+      // Same-day measurements in the order they were entered.
+      const points = group.points.sort((a, b) => String(a.date).localeCompare(String(b.date)) || a.updatedAt - b.updatedAt || String(a.id).localeCompare(String(b.id)));
       const latest = points.at(-1);
       return { ...group, name: latest.name || group.name, unit: latest.unit, points, latest, sinceLast: change(points.at(-2), latest), sinceFirst: change(points[0], latest) };
     })
@@ -80,13 +83,17 @@ export function cleanAssessment(input = {}, { today = null } = {}) {
   const name = String(input.name ?? "").trim().slice(0, 80);
   if (!name) return { error: "name is required." };
   const date = String(input.date ?? today ?? "");
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return { error: "date must be YYYY-MM-DD." };
+  const [y, m, d] = date.split("-").map(Number);
+  const real = new Date(Date.UTC(y, m - 1, d));
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || real.getUTCFullYear() !== y || real.getUTCMonth() !== m - 1 || real.getUTCDate() !== d) return { error: "date must be a real date, YYYY-MM-DD." };
   const unit = input.unit ?? "";
   if (unit && !ASSESSMENT_UNITS.includes(unit)) return { error: `unit must be one of: ${ASSESSMENT_UNITS.join(", ")}.` };
   const values = {};
   for (const field of ["left", "right", "value"]) {
-    const raw = input[field];
+    const raw = typeof input[field] === "string" ? input[field].trim() : input[field];
     if (raw === undefined || raw === null || raw === "") continue;
+    // A plain decimal only: no blanks, booleans or hex.
+    if (!(typeof raw === "number" || (typeof raw === "string" && /^-?\d+(\.\d+)?$/.test(raw)))) return { error: `${field} must be a number.` };
     const n = Number(raw);
     if (!Number.isFinite(n) || Math.abs(n) > 100000) return { error: `${field} must be a number.` };
     values[field] = round(n, 2);

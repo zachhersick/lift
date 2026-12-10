@@ -3,7 +3,7 @@
 // `area` and a `source`; keep the Coach page reference list in step.
 
 import { dateKey, e1rm, exerciseHistory, exerciseCategory, finished, live, mean, orderedDays, trackOf, trend, workingSets, workoutSetCount, workoutVolume } from "./core.js";
-import { countsForStrength, nextSplitDay, programState, strengthItems } from "./program.js";
+import { countsForStrength, nextSplitDay, programState, STRENGTH_CATEGORIES, strengthItems } from "./program.js";
 import { assessmentSeries, asymmetry } from "./assessments.js";
 import { DAY_MS, RATE_BANDS, dailyIntake, dayTotals, energyPlan, microAverages, rateStatus, shiftDateKey, weightRate } from "./nutrition.js";
 import { GO_TO, MAIN_MUSCLES, VOLUME_RANGE, cardioSeconds, groupOf, isCompound, isPull, isPush, lifting, muscleSets, secondaryGroups, splitWeeklySets } from "./volume.js";
@@ -218,10 +218,12 @@ export function programContext({ workouts = [], occurrences = [], routines = [],
         return Math.round(Math.max(...list.map(score)) * 10) / 10;
       };
       const point = { date: dayOf(w.startedAt), left: best("L"), right: best("R") };
-      const row = sides.get(entry.exerciseId) || { exercise: nameOf(entry.exerciseId), measure, first: point, latest: point, sessions: 0 };
+      // One row per exercise and measure, so reps never compare with e1RM.
+      const key = `${entry.exerciseId}|${measure}`;
+      const row = sides.get(key) || { exercise: nameOf(entry.exerciseId), measure, first: point, latest: point, sessions: 0 };
       row.latest = point;
       row.sessions += 1;
-      sides.set(entry.exerciseId, row);
+      sides.set(key, row);
     }
   }
   // Every measure here has a true zero, so a percentage of the larger side is fair.
@@ -252,7 +254,7 @@ export function programContext({ workouts = [], occurrences = [], routines = [],
     recentSessions: done.slice(0, 10).map((w) => ({ date: dayOf(w.startedAt), name: w.name, category: w.category || "strength", minutes: minutes(w) })),
     adherence: opened.length ? { days: opened.length, required: tally(true), optional: tally(false) } : null,
     sessionsByCategory: byCategory,
-    gymSessionsPerWeek: Math.round(((byCategory.strength?.sessions || 0) / weeks) * 10) / 10,
+    gymSessionsPerWeek: Math.round((STRENGTH_CATEGORIES.reduce((sum, category) => sum + (byCategory[category]?.sessions || 0), 0) / weeks) * 10) / 10,
     correctiveSessionsPerWeek: Math.round((((byCategory.corrective?.sessions || 0) + (byCategory.mobility?.sessions || 0)) / weeks) * 10) / 10,
     cardioMinutesPerWeek: Math.round(cardioMinutes / weeks),
     sportSessions: byCategory.sport?.sessions || 0,

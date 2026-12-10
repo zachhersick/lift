@@ -1194,10 +1194,15 @@ test("assistants record, read and correct assessments, with the new approval onl
   const fixed = await callTool(app, token, "update_assessment", { id: made.structuredContent.assessment.id, right: 10, notes: null });
   assert.deepEqual([fixed.structuredContent.assessment.left, fixed.structuredContent.assessment.right, fixed.structuredContent.assessment.notes], [9, 10, undefined]);
   assert.match((await callTool(app, token, "create_assessment", { name: "x", ref: "x" })).content[0].text, /left and right, a single value/);
+  assert.match((await callTool(app, token, "update_assessment", { id: made.structuredContent.assessment.id, exercise_id: "b_not-a-thing" })).content[0].text, /No exercise/);
+  // A measurement the user deleted stays deleted when the assistant retries.
+  await phoneSync(app, [{ id: made.structuredContent.assessment.id, kind: "assessment", name: "Knee-to-wall", date: "2026-11-01", unit: "cm", left: 9, right: 10, deleted: true, updatedAt: Date.now() + 1000 }]);
+  const retried = await callTool(app, token, "create_assessment", args);
+  assert.deepEqual([retried.structuredContent.already_existed, retried.structuredContent.deleted], [true, true]);
   assert.match((await callTool(app, token, "create_assessment", { name: "x", value: 1, unit: "furlongs" })).content[0].text, /unit must be/);
   // The phone gets them in the app's format.
-  const pulled = (await phoneSync(app)).body.records.filter((r) => r.kind === "assessment");
-  assert.equal(pulled.length, 3);
+  const pulled = (await phoneSync(app)).body.records.filter((r) => r.kind === "assessment" && !r.deleted);
+  assert.equal(pulled.length, 2);
   assert.equal(pulled.find((r) => r.name === "Ankle stiffness").value, 4);
   // Other accounts and older connections can't see or change them.
   const other = seal("access", { sub: "other@example.com", c: "x", v: "1", t: Date.now(), a: "claude", g: 2 }, SECRET, { ttl: 60_000 });

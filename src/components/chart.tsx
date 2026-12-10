@@ -33,7 +33,8 @@ export function LineChart({ points, secondary = [], unit = "", caption = "Latest
 
   const g = useMemo(() => {
     if (!points.length) return null;
-    const xs = points.map((p) => p.x);
+    // Both lines share the x-range, so a second line's dates stay on the chart.
+    const xs = [...points, ...secondary].map((p) => p.x);
     const [y0, y1] = range([...points.map((p) => p.y), ...secondary.map((p) => p.y)]);
     const x0 = Math.min(...xs);
     const x1 = Math.max(...xs);
