@@ -320,7 +320,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, anthrop
           "www-authenticate": `Bearer resource_metadata="${config.appUrl}/.well-known/oauth-protected-resource/api/mcp", scope="lift"`
         });
       }
-      const reply = await createMcp({ store: store.forOwner(owner.email), app: token.a }).handle(await readJsonBody(req, { limit: 256_000 }));
+      const reply = await createMcp({ store: store.forOwner(owner.email), app: token.a, grant: token.g || 1 }).handle(await readJsonBody(req, { limit: 256_000 }));
       if (!reply) {
         res.writeHead(202, { "cache-control": "no-store" });
         return res.end();

@@ -358,7 +358,7 @@ test("ChatGPT logs meals that the phone then pulls, and retries don't double up"
   assert.equal(init.serverInfo.name, "lift");
   assert.equal(init.protocolVersion, "2025-06-18");
   const names = (await rpc(app, token, "tools/list")).body.result.tools.map((t) => t.name);
-  assert.deepEqual(names, ["log_meal", "update_meal", "delete_meal", "get_day", "get_coaching_context", "get_splits", "get_exercises", "create_exercise", "create_split", "update_split"]);
+  assert.deepEqual(names, ["log_meal", "update_meal", "delete_meal", "get_day", "get_coaching_context", "get_splits", "get_exercises", "create_exercise", "create_split", "update_split", "save_routine", "get_current_training_day", "get_training_history"]);
 
   // 02:00 UTC on Oct 21 is the evening of Oct 20 in Chicago.
   const args = { name: "Burrito bowl", calories: 850, protein: 55, carbs: 90, fat: 25, items: [{ name: "Rice", amount: "1 cup" }], eaten_at: "2026-10-21T02:00:00Z", ref: "chat-1" };
@@ -962,6 +962,211 @@ test("the connector never lists or touches logged workouts, and splits stay per 
   assert.deepEqual((await callTool(app, other, "get_splits")).structuredContent.splits.map((s) => s.name), ["My split"]);
   const mine = (await callTool(app, token, "get_splits")).structuredContent.splits.find((s) => s.name === "Mine");
   assert.equal((await callTool(app, other, "update_split", { id: mine.id, name: "Stolen" })).isError, true);
+});
+
+// A whole program: gym and home sessions on the same day, an optional
+// cardio session, a shared home routine, custom unilateral and timed
+// exercises, and a recovery day with only optional work.
+const PROGRAM_ARGS = {
+  name: "Program test",
+  ref: "program-1",
+  new_exercises: [
+    { ref: "press", name: "Single-arm cable press", muscle: "chest", equipment: "cable", sides: "alternating" },
+    { ref: "balance", name: "Single-leg balance", muscle: "calves", equipment: "bodyweight", track: "timed", category: "balance", sides: "alternating", instructions: "Tripod foot." },
+    { ref: "slide", name: "Serratus wall slide", muscle: "shoulders", equipment: "bodyweight", category: "corrective" },
+    { ref: "copen", name: "Short-lever Copenhagen plank", muscle: "adductors", equipment: "bodyweight", track: "timed", category: "corrective", sides: "sequential" }
+  ],
+  routines: [
+    { ref: "upper-home", name: "Upper-body correctives", category: "corrective", minutes: 25, instructions: "Slow and controlled.", exercises: [{ exercise_ref: "slide", sets: 2, rep_min: 8, rep_max: 10 }] }
+  ],
+  days: [
+    {
+      name: "Upper A",
+      sessions: [
+        { name: "Gym: Upper A", category: "strength", minutes: 85, exercises: [{ exercise_id: "b_bench-press", sets: 3, rep_min: 6, rep_max: 8 }, { exercise_ref: "press", sets: 3, rep_min: 6, rep_max: 8, start_side: "left", match_load: true, progression: "Add load when both sides reach 8." }] },
+        { name: "Home: correctives", routine: "upper-home" },
+        { name: "Bike", category: "cardio", required: false, minutes: 15, exercises: [] }
+      ]
+    },
+    {
+      name: "Lower A",
+      sessions: [
+        { name: "Gym: Lower A", exercises: [{ exercise_id: "b_back-squat", sets: 3, rep_min: 5, rep_max: 8 }] },
+        { name: "Home: ankles and hips", category: "corrective", minutes: 20, exercises: [{ exercise_ref: "balance", sets: 2, sec_min: 30, sec_max: 30 }, { exercise_ref: "copen", sets: 2, sec_min: 15, sec_max: 30, per_side: { left: { sets: 2 }, right: { sets: 2 } } }] }
+      ]
+    },
+    { name: "Recovery", rest: true, sessions: [{ name: "Light correctives", routine: "upper-home", required: false }] }
+  ]
+};
+
+test("an assistant builds a whole multi-session program in one call that the phone pulls, without making it current", async () => {
+  const app = createApp({ store: new MemoryStore(), env });
+  const token = (await connectAt(app, CLAUDE)).tokens.access_token;
+  const made = await callTool(app, token, "create_split", PROGRAM_ARGS);
+  assert.equal(made.isError, false, made.content?.[0]?.text);
+  const program = made.structuredContent.created;
+  assert.equal(program.current, false, "AI-built programs stay inactive");
+  assert.equal(made.structuredContent.created_exercises.length, 4);
+  const [upper, lower, recovery] = program.days;
+  assert.deepEqual(upper.sessions.map((s) => [s.id === "main", s.name, s.category, s.required]), [[true, "Gym: Upper A", "strength", true], [false, "Home: correctives", "corrective", true], [false, "Bike", "cardio", false]]);
+  assert.equal(upper.exercises.length, 2, "the gym session is the day's main list for older clients");
+  assert.equal(upper.sessions[1].routine_id, made.structuredContent.routines[0].id);
+  assert.equal(upper.sessions[1].exercises[0].name, "Serratus wall slide");
+  const press = upper.sessions[0].exercises[1];
+  assert.deepEqual([press.start_side, press.match_load, press.progression], ["left", true, "Add load when both sides reach 8."]);
+  assert.deepEqual([lower.sessions[1].exercises[0].sec_min, lower.sessions[1].exercises[0].rep_min], [30, undefined], "timed holds get a time target, no rep range");
+  assert.equal(recovery.rest, true);
+  assert.equal(recovery.sessions[0].routine_id, upper.sessions[1].routine_id, "one routine on two days");
+  // The phone gets app-format records.
+  const pulled = (await phoneSync(app)).body.records;
+  const kinds = pulled.map((r) => r.kind).sort();
+  assert.deepEqual(kinds, ["exercise", "exercise", "exercise", "exercise", "routine", "split", "splitDay", "splitDay", "splitDay"]);
+  const day = pulled.find((r) => r.kind === "splitDay" && r.name === "Upper A");
+  assert.equal(day.exercises[1].matchLoad, true);
+  assert.equal(day.sessions[0].id, "main");
+  assert.equal(day.sessions[0].exercises, undefined, "main session exercises live on the day");
+  assert.ok(!pulled.some((r) => r.kind === "settings" || r.kind === "workout" || r.kind === "occurrence"));
+  const settings = await request(app, { method: "GET", path: "/api/sync", cookie: signedIn });
+  assert.ok(!(settings.body.records || []).some((r) => r.kind === "settings" && r.currentSplit === program.id));
+});
+
+test("program creation is idempotent and atomic", async () => {
+  const store = new MemoryStore();
+  const app = createApp({ store, env });
+  const token = (await connectAt(app, CLAUDE)).tokens.access_token;
+  const first = await callTool(app, token, "create_split", PROGRAM_ARGS);
+  const count = (await phoneSync(app)).body.records.length;
+  const again = await callTool(app, token, "create_split", PROGRAM_ARGS);
+  assert.equal(again.structuredContent.already_existed, true);
+  assert.equal(again.structuredContent.created.id, first.structuredContent.created.id);
+  assert.equal((await phoneSync(app)).body.records.length, count, "a retry writes nothing new");
+  // A bad exercise on the last day leaves nothing behind: no split, routine or exercise.
+  const broken = structuredClone(PROGRAM_ARGS);
+  broken.ref = "program-2";
+  broken.new_exercises[0].ref = "press-2";
+  broken.new_exercises[0].name = "Unique press";
+  broken.days[0].sessions[0].exercises[1].exercise_ref = "press-2";
+  broken.days[2].sessions[0] = { name: "Bad", exercises: [{ exercise_id: "b_not-a-thing" }] };
+  const failed = await callTool(app, token, "create_split", broken);
+  assert.equal(failed.isError, true);
+  assert.match(failed.content[0].text, /No exercise with id "b_not-a-thing"/);
+  assert.equal((await phoneSync(app)).body.records.length, count, "nothing half made");
+  // Clear errors for a per-side prescription on a bilateral exercise and an unknown routine.
+  const bilateral = await callTool(app, token, "create_split", { name: "x", days: [{ name: "d", exercises: [{ exercise_id: "b_bench-press", start_side: "left" }] }] });
+  assert.match(bilateral.content[0].text, /both sides together/);
+  const noRoutine = await callTool(app, token, "create_split", { name: "x", days: [{ name: "d", sessions: [{ name: "s", routine: "nope" }] }] });
+  assert.match(noRoutine.content[0].text, /No routine "nope"/);
+});
+
+test("editing a program keeps session ids, logged history and the routines' history copies", async () => {
+  const app = createApp({ store: new MemoryStore(), env });
+  const token = (await connectAt(app, CLAUDE)).tokens.access_token;
+  const made = (await callTool(app, token, "create_split", PROGRAM_ARGS)).structuredContent;
+  const upper = made.created.days[0];
+  const home = upper.sessions[1];
+  // The phone logs the home session with its prescription copied in.
+  const t = Date.now() - 3_600_000;
+  const logged = record("w_home", t, { splitDayId: upper.id, sessionId: home.id, occurrenceId: "o_x", category: "corrective", startedAt: t, finishedAt: t + 900_000, entries: [{ id: "e1", exerciseId: home.exercises[0].exercise_id, repMin: 8, repMax: 10, sets: [{ id: "s1", weight: 0, reps: 9, done: true }] }] });
+  await phoneSync(app, [logged]);
+  // Edit the shared routine and the day (keeping the home session's id).
+  const routine = await callTool(app, token, "save_routine", { id: made.routines[0].id, name: "Upper-body correctives", exercises: [{ exercise_ref: undefined, exercise_id: home.exercises[0].exercise_id, sets: 3, rep_min: 12, rep_max: 15 }] });
+  assert.equal(routine.isError, false, routine.content?.[0]?.text);
+  assert.equal(routine.structuredContent.updated, true);
+  assert.equal(routine.structuredContent.used_by.length, 2);
+  const edited = await callTool(app, token, "update_split", { id: made.created.id, days: [{ id: upper.id, name: "Upper A", sessions: [{ id: "main", name: "Gym", exercises: [{ exercise_id: "b_bench-press" }] }, { id: home.id, name: "Home", routine: made.routines[0].id }] }, { name: "Lower" }] });
+  assert.equal(edited.isError, false, edited.content?.[0]?.text);
+  const day = edited.structuredContent.updated.days[0];
+  assert.deepEqual(day.sessions.map((s) => s.id), ["main", home.id], "session ids kept");
+  assert.equal(day.sessions[1].exercises[0].rep_min, 12);
+  const unknown = await callTool(app, token, "update_split", { id: made.created.id, days: [{ id: upper.id, name: "Upper A", sessions: [{ id: "ses_nope", name: "x" }] }] });
+  assert.match(unknown.content[0].text, /isn't one of this day's sessions/);
+  // History keeps the plan it was done to.
+  const history = await callTool(app, token, "get_training_history", { days: 7 });
+  const workout = history.structuredContent.workouts.find((w) => w.id === "w_home");
+  assert.equal(workout.session_id, home.id);
+  assert.equal(workout.category, "corrective");
+  assert.equal((await phoneSync(app)).body.records.find((r) => r.id === "w_home").entries[0].repMin, 8);
+  // A legacy single-list update on a multi-session day only replaces the main session.
+  const legacy = await callTool(app, token, "update_split", { id: made.created.id, days: [{ id: upper.id, name: "Upper A", exercises: [{ exercise_id: "b_barbell-row" }] }] });
+  assert.deepEqual(legacy.structuredContent.updated.days[0].sessions.map((s) => s.id), ["main", home.id]);
+  assert.equal(legacy.structuredContent.updated.days[0].exercises[0].exercise_id, "b_barbell-row");
+});
+
+test("the current training day and history are read only, owner-scoped and need the new approval", async () => {
+  const app = createApp({ store: new MemoryStore(), env: { ...env, ADMIN_EMAILS: "zach@example.com,other@example.com" } });
+  const token = (await connectAt(app, CLAUDE)).tokens.access_token;
+  const t = Date.now() - 3_600_000;
+  // The phone has a two-session day and logged its gym session.
+  const day = { id: "d1", kind: "splitDay", name: "Upper", position: 0, updatedAt: t, exercises: [{ exerciseId: "b_bench-press", targetSets: 3 }], sessions: [{ id: "main", name: "Gym", category: "strength", required: true }, { id: "ses_home", name: "Home", category: "corrective", required: true, exercises: [] }] };
+  await phoneSync(app, [day, { id: "o1", kind: "occurrence", splitDayId: "d1", after: "start", openedAt: t, plan: [{ id: "main", required: true }, { id: "ses_home", required: true }], skipped: {}, later: {}, closedAt: null, updatedAt: t }, record("w1", t, { splitDayId: "d1", sessionId: "main", occurrenceId: "o1", startedAt: t, finishedAt: t + 3_000_000, entries: [{ id: "e", exerciseId: "b_bench-press", sets: [{ id: "s", weight: 100, reps: 5, done: true, side: undefined }] }] })]);
+  const current = (await callTool(app, token, "get_current_training_day")).structuredContent;
+  assert.equal(current.current.day.name, "Upper");
+  assert.deepEqual(current.current.sessions.map((s) => [s.name, s.status]), [["Gym", "done"], ["Home", "remaining"]]);
+  const history = (await callTool(app, token, "get_training_history")).structuredContent;
+  assert.equal(history.workouts.length, 1);
+  assert.equal(history.workouts[0].exercises[0].sets[0].weight, 100);
+  // Another account sees none of it.
+  const other = seal("access", { sub: "other@example.com", c: "x", v: "1", t: Date.now(), a: "claude", g: 2 }, SECRET, { ttl: 60_000 });
+  assert.equal((await callTool(app, other, "get_training_history")).structuredContent.workouts.length, 0);
+  assert.equal((await callTool(app, other, "save_routine", { id: "rt_anything", name: "x" })).isError, true);
+  // A connection approved before the program tools doesn't get them.
+  const older = seal("access", { sub: "zach@example.com", c: "x", v: "1", t: Date.now(), a: "claude" }, SECRET, { ttl: 60_000 });
+  const names = (await rpc(app, older, "tools/list")).body.result.tools.map((tool) => tool.name);
+  assert.ok(names.includes("create_split") && !names.includes("get_training_history") && !names.includes("get_current_training_day"));
+  const refused = await callTool(app, older, "get_training_history");
+  assert.equal(refused.isError, true);
+  assert.match(refused.content[0].text, /add it again/);
+  // Nothing an assistant can call logs, completes or skips a workout or session.
+  const { TOOLS } = await import("../server/mcp.js");
+  for (const tool of TOOLS.filter((x) => /training|current/.test(x.name))) assert.equal(tool.annotations.readOnlyHint, true);
+  assert.ok(!TOOLS.some((x) => /log_workout|complete|skip|finish|occurrence/.test(x.name)));
+  // A refresh keeps the grant.
+  const tokens = (await connectAt(app, CLAUDE)).tokens;
+  const refreshed = await request(app, { method: "POST", path: "/api/oauth/token", form: { grant_type: "refresh_token", refresh_token: tokens.refresh_token } });
+  const after = (await rpc(app, refreshed.body.access_token, "tools/list")).body.result.tools.map((tool) => tool.name);
+  assert.ok(after.includes("get_training_history"));
+});
+
+test("connector review fixes: no overwriting by id, partial routine updates, older grants, main and rest sessions", async () => {
+  const app = createApp({ store: new MemoryStore(), env });
+  const token = (await connectAt(app, CLAUDE)).tokens.access_token;
+  const t = Date.now() - 3_600_000;
+  await phoneSync(app, [record("w1", t, { startedAt: t, finishedAt: t + 1000 }), { id: "settings", kind: "settings", unit: "kg", updatedAt: t }]);
+  // Day ids in create_split are ignored, so nothing can be written over.
+  const sneaky = await callTool(app, token, "create_split", { name: "Sneaky", days: [{ id: "settings", name: "A" }, { id: "w1", name: "B" }] });
+  assert.equal(sneaky.isError, false);
+  const records = (await phoneSync(app)).body.records;
+  assert.equal(records.find((r) => r.id === "w1").kind, "workout");
+  assert.equal(records.find((r) => r.id === "settings").kind, "settings");
+  // A partial routine update keeps what it leaves out.
+  const made = (await callTool(app, token, "create_split", PROGRAM_ARGS)).structuredContent;
+  const routineId = made.routines[0].id;
+  const renamed = await callTool(app, token, "save_routine", { id: routineId, name: "Renamed" });
+  assert.equal(renamed.structuredContent.routine.exercises.length, 1, "exercises kept");
+  assert.equal(renamed.structuredContent.routine.minutes, 25);
+  // Two programs using the same routine ref don't share (or overwrite) a routine.
+  const second = (await callTool(app, token, "create_split", { ...PROGRAM_ARGS, ref: "program-other", name: "Other" })).structuredContent;
+  assert.notEqual(second.routines[0].id, routineId);
+  assert.equal((await callTool(app, token, "get_splits")).structuredContent.routines.find((r) => r.id === routineId).name, "Renamed");
+  // A main session can't use a routine, and echoing get_splits back keeps routine links.
+  const upper = made.created.days[0];
+  const mainRoutine = await callTool(app, token, "update_split", { id: made.created.id, days: [{ id: upper.id, name: "Upper A", sessions: [{ id: "main", name: "Gym", routine: routineId }] }] });
+  assert.match(mainRoutine.content[0].text, /main session/);
+  const echoed = await callTool(app, token, "update_split", { id: made.created.id, days: [{ id: upper.id, name: upper.name, sessions: upper.sessions }, ...made.created.days.slice(1).map((d) => ({ id: d.id, name: d.name, rest: d.rest, sessions: d.sessions }))] });
+  assert.equal(echoed.isError, false, echoed.content?.[0]?.text);
+  assert.equal(echoed.structuredContent.updated.days[0].sessions[1].routine_id, routineId, "still shared");
+  // Turning a day into a rest day drops its required sessions, keeping optional ones.
+  const rested = await callTool(app, token, "update_split", { id: made.created.id, days: [{ id: upper.id, name: "Rest now", rest: true }] });
+  assert.deepEqual(rested.structuredContent.updated.days[0].sessions.map((s) => [s.name, s.required]), [["Bike", false]]);
+  // A day with sessions but no main session refuses a single-list update.
+  const noMain = await callTool(app, token, "update_split", { id: made.created.id, days: [{ id: upper.id, name: "Rest now", exercises: [{ exercise_id: "b_bench-press" }] }] });
+  assert.match(noMain.content[0].text, /no main session/);
+  // A connection from before grant 2 can't write routines through the split tools.
+  const older = seal("access", { sub: "zach@example.com", c: "x", v: "1", t: Date.now(), a: "claude" }, SECRET, { ttl: 60_000 });
+  const refused = await callTool(app, older, "update_split", { id: made.created.id, routines: [{ ref: "sneaky", name: "Sneaky" }] });
+  assert.match(refused.content[0].text, /add it again/);
+  const olderCreate = await callTool(app, older, "create_split", { name: "x", days: [{ name: "d" }], routines: [{ ref: "r", name: "r" }] });
+  assert.equal(olderCreate.isError, true);
 });
 
 test("sync accepts split records, tombstones included", () => {
