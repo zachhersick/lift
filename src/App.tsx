@@ -24,6 +24,8 @@ import { History, WorkoutDetail } from "@/pages/history";
 import { ExerciseDetail, Progress } from "@/pages/progress";
 import { BodyweightPage } from "@/pages/bodyweight";
 import { AssessmentsPage } from "@/pages/assessments";
+import { WhatsNewPage } from "@/pages/whats-new";
+import { WhatsNewHost } from "@/components/whats-new";
 import { NutritionPage } from "@/pages/nutrition";
 import { CoachPage } from "@/pages/coach";
 import { DayEditor, Split } from "@/pages/split";
@@ -37,7 +39,7 @@ const TABS = [
   { page: "progress", label: "Progress", icon: TrendingUp, match: ["progress", "exercise", "bodyweight", "assessments"] },
   { page: "split", label: "Split", icon: ListOrdered, match: ["split"] },
   { page: "coach", label: "Coach", icon: GraduationCap, match: ["coach"] },
-  { page: "profile", label: "Profile", icon: UserRound, match: ["profile", "settings", "friend"] }
+  { page: "profile", label: "Profile", icon: UserRound, match: ["profile", "settings", "friend", "whats-new"] }
 ];
 
 function pageFor(page: string, id: string | null): ReactNode {
@@ -51,6 +53,7 @@ function pageFor(page: string, id: string | null): ReactNode {
   if (page === "coach") return <CoachPage />;
   if (page === "split") return id ? <DayEditor id={id} /> : <Split />;
   if (page === "settings") return <Settings />;
+  if (page === "whats-new") return <WhatsNewPage />;
   if (page === "profile") return <ProfilePage />;
   if (page === "friend" && id) return <FriendPage username={id} />;
   return <Today />;
@@ -79,7 +82,7 @@ const SIDE = [
 ];
 const ACCOUNT = [
   { page: "profile", label: "Profile", icon: UserRound, match: ["profile", "friend"] },
-  { page: "settings", label: "Settings", icon: SettingsIcon, match: ["settings"] }
+  { page: "settings", label: "Settings", icon: SettingsIcon, match: ["settings", "whats-new"] }
 ];
 
 function SideLink({ item, page }: { item: (typeof ACCOUNT)[number]; page: string }) {
@@ -250,6 +253,8 @@ export default function App() {
       {inWorkout ? <Keypad /> : null}
       <Islands />
       <AlertHost />
+      {/* Once per device after an update with something new in it. */}
+      {user && !user.username ? null : <WhatsNewHost />}
       {/* Everyone signed in picks a username once; friends find them by it. */}
       {user && !user.username ? <AccountSheet onClose={() => {}} open required /> : null}
     </MotionConfig>
