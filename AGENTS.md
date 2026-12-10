@@ -64,6 +64,7 @@ for social features, AI-sharing consent and the legal pages.
 | `src/lib/model/core.js`, `plates.js`, `workout.js`, `volume.js` | Records, splits, tracking types, history, PRs, progression, dates and `newer()`; plate math and warm-ups; supersets, focus steps and `splitDiff`; muscles, weekly sets, streaks and rings |
 | `src/lib/model/program.js` | Sessions per split day (`daySessions`), shared routines, training-day occurrences and the rotation (`programState`, `nextSplitDay`), `workoutFromSession` and `programSummary` |
 | `src/components/training-day.tsx` | A training day's session rows on Today, with the start/skip/later sheet |
+| `src/lib/whats-new.js`, `src/components/whats-new.tsx`, `src/pages/whats-new.tsx` | Release notes in plain words (`RELEASES`, newest first), the sheet that opens once per device after an update with something new, and the full list under Settings → What's new |
 | `src/lib/model/assessments.js`, `src/pages/assessments.tsx` | Functional assessments (left/right measurements over time): `asymmetry()`, `assessmentSeries()`, `cleanAssessment()`, and the Assessments page linked from Progress |
 | `src/lib/model/nutrition.js`, `coach.js`, `analyzer.js`, `social.js` | Meals, micronutrients, weight trend, maintenance and targets; `coachingContext()` and `insights()`; `analyzeSplit()`/`applySplitEdit()`; units, `PRO_FEATURES`, badges, `profileSummary()`, leaderboard and name checks |
 | `src/lib/exercises.js` | Built-in exercise library, starter split templates, `MUSCLE_GROUPS`, `MUSCLES`, `EQUIPMENT` and `indexExercises()` (library plus stored overrides, used by the store, the Coach and the connector) |
@@ -146,6 +147,12 @@ returns to the foreground, so keep in-progress work surviving a reload.
 - Reuse `kit.tsx`, UI components, theme tokens and existing motion patterns.
   Preserve keyboard access, accessible labels, mobile safe areas, light/dark
   themes and the workout keypad/timer behavior when changing UI.
+- Every change people can see or use adds an item to `src/lib/whats-new.js`:
+  to today's release if one exists, otherwise a new release at the top whose
+  `id` is the date it ships. Write it for the person using Lift (what they can
+  now do and where to find it), not developer notes: no code names, record
+  kinds or internals. Fixes nobody would notice, and refactors, don't need
+  one. `tests/model.test.js` rejects common jargon.
 - Keep patches focused; do not reformat unrelated files or edit generated `dist/`
   output. Regenerate public PNG icons only when their source changes.
 - Line endings are mixed (some files CRLF, some LF, with `core.autocrlf=true`).

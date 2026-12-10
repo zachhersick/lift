@@ -1,14 +1,15 @@
 // Settings: your account (and deleting it), appearance, weekly goal,
 // nutrition, the ChatGPT connector, units, barbell and plates, rest timer,
 // backups, installing on the phone, and the privacy policy and terms.
-import { Check, Cloud, CreditCard, Download, FileText, Flag, LifeBuoy, LogIn, RefreshCw, Share, Shield, SquarePlus, Star, Trash2, Upload, UserPlus } from "lucide-react";
+import { Check, Cloud, CreditCard, Download, FileText, Flag, LifeBuoy, LogIn, Newspaper, RefreshCw, Share, Shield, SquarePlus, Star, Trash2, Upload, UserPlus } from "lucide-react";
+import { latestRelease } from "@/lib/whats-new.js";
 import { motion } from "motion/react";
 import { useEffect, useRef, useState } from "react";
 import { Card, Chip, Page, Row, Section, Segmented, spring, Stepper, Toggle, TopBar } from "@/components/kit";
 import { openBilling, ProSheet } from "@/components/pro-sheet";
 import { api, native, postJson, signIn } from "@/lib/api.js";
 import { ask } from "@/lib/dialogs";
-import { BARS, defaultWeeklyGoal, PLATES } from "@/lib/model.js";
+import { BARS, defaultWeeklyGoal, fromDateKey, PLATES } from "@/lib/model.js";
 import { notify } from "@/lib/notify";
 import { go, route } from "@/lib/router.js";
 import { exportData, importRecords, pending, saveSettings, sessions, settings, splitDays, targets } from "@/lib/store.js";
@@ -396,6 +397,7 @@ export function Settings() {
 
       <Section footer="Lift's coaching is general fitness information, not medical advice." title="About">
         <Card className="divide-y divide-border">
+          <Row chevron href="#/whats-new" icon={Newspaper} subtitle={`Updated ${format.shortDate(fromDateKey(latestRelease.id))}`} title="What's new" />
           <Row chevron href="/privacy.html" icon={Shield} title="Privacy policy" />
           <Row chevron href="/terms.html" icon={FileText} title="Terms of use" />
           <Row chevron href="/support.html" icon={LifeBuoy} title="Support" />

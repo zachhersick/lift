@@ -1,6 +1,6 @@
 // Hash routes: #/today, #/workout/<id>, #/history, #/history/<id>,
 // #/progress, #/exercise/<id>, #/bodyweight, #/assessments, #/nutrition, #/coach, #/split,
-// #/split/<id>, #/profile, #/friend/<email>, #/settings.
+// #/split/<id>, #/profile, #/friend/<email>, #/settings, #/whats-new.
 import { signal } from "@preact/signals-core";
 
 function parse(hash = location.hash) {

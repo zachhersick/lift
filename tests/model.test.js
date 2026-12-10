@@ -1612,3 +1612,23 @@ test("side-by-side rows keep one measure: bodyweight sessions don't compare with
   const custom = workout("c", now - 2 * 86_400_000, null, [], { category: "custom" });
   assert.equal(programContext({ workouts: [...workouts, custom], exerciseIndex: index, now }).gymSessionsPerWeek, Math.round((3 / 4) * 10) / 10, "custom sessions count as gym sessions, as elsewhere");
 });
+
+test("what's new lists releases newest first, in plain words, and shows only unseen ones", async () => {
+  const { RELEASES, latestRelease, unseenReleases } = await import("../src/lib/whats-new.js");
+  assert.ok(RELEASES.length > 0);
+  assert.equal(latestRelease, RELEASES[0]);
+  const ids = RELEASES.map((release) => release.id);
+  assert.ok(ids.every((id) => /^\d{4}-\d{2}-\d{2}$/.test(id)), "ids are release dates");
+  assert.deepEqual(ids, [...new Set(ids)].sort().reverse(), "unique and newest first");
+  for (const release of RELEASES) {
+    assert.ok(release.title && release.items.length, `${release.id} has a title and items`);
+    for (const item of release.items) {
+      assert.ok(item.title && item.body, `${release.id}: every item has a title and body`);
+      // Written for the person using Lift, not for developers.
+      assert.doesNotMatch(`${item.title} ${item.body}`, /\b(MCP|API|JSON|schema|endpoint|record kind|refactor|PR|commit|occurrence|sync(ed|s)? conflict|grant)\b/i, `${release.id}: "${item.title}" reads like developer notes`);
+    }
+  }
+  assert.deepEqual(unseenReleases(latestRelease.id), []);
+  assert.deepEqual(unseenReleases("2000-01-01"), RELEASES);
+  assert.deepEqual(unseenReleases(null), [latestRelease], "someone who has never seen it gets the latest only");
+});
