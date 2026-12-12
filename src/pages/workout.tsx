@@ -3,10 +3,10 @@
 // and reps go through the docked number pad. Also edits finished workouts.
 import NumberFlow from "@number-flow/react";
 import {
-  ArrowRight, ArrowUp, ArrowUpDown, Check, ChevronDown, ChevronLeft, ChevronUp, Eye, Flame, Flag, Link2, List, MoreHorizontal, NotebookPen, Pencil, Play, Plus,
+  ArrowRight, ArrowUp, ArrowUpDown, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Eye, Flame, Flag, Link2, List, MoreHorizontal, NotebookPen, Pencil, Play, Plus,
   Repeat2, Square, Timer, Trash2, Trophy, Unlink, X
 } from "lucide-react";
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import HoldButton from "@/components/kokonutui/hold-button";
 import WheelPicker from "@/components/kokonutui/wheel-picker";
@@ -66,6 +66,7 @@ const SLIDE = {
 // share a screen), with Next exercise to move on. "All exercises" switches to
 // the full list, which is also how a finished workout is edited.
 export function WorkoutPage({ id }: { id: string }) {
+  const reduce = useReducedMotion();
   const all = useValue(records) as Map<string, any>;
   const tick = useValue(now);
   const s = useValue(settings) as any;
@@ -257,14 +258,22 @@ export function WorkoutPage({ id }: { id: string }) {
 
         {step ? (
           <>
-            <div className="flex flex-col gap-1.5 px-1">
-              <div className="flex items-baseline justify-between gap-3 text-[13px] text-muted-foreground">
-                <span className="font-medium text-foreground">
-                  Exercise {stepIndex + 1} of {steps.length}
-                </span>
-                <span className="tabular">
-                  {format.clock((tick - workout.startedAt) / 1000)} · {doneSets}/{totalSets} sets
-                </span>
+            <div className="relative isolate flex flex-col gap-3 overflow-hidden rounded-3xl border border-primary/15 p-4">
+              <div
+                aria-hidden="true"
+                className="absolute inset-0 -z-10 bg-[radial-gradient(130%_100%_at_0%_0%,color-mix(in_oklab,var(--tint)_30%,transparent),transparent_65%),radial-gradient(90%_80%_at_100%_100%,color-mix(in_oklab,var(--success)_14%,transparent),transparent_70%)]"
+              />
+              <div className="flex items-center gap-4">
+                <ProgressRing done={doneSets} total={totalSets} />
+                <div className="min-w-0 flex-1">
+                  <div className="text-[13px] font-semibold text-primary">
+                    Exercise {stepIndex + 1} of {steps.length}
+                  </div>
+                  <div className="tabular text-[40px] leading-none font-semibold tracking-tight">{format.clock((tick - workout.startedAt) / 1000)}</div>
+                  <div className="mt-1.5 text-[13px] text-muted-foreground">
+                    {doneSets === totalSets && totalSets ? "Every set done" : `${doneSets} of ${totalSets} sets done`}
+                  </div>
+                </div>
               </div>
               <div className="flex items-center gap-1">
                 {steps.map((item, i) => {
@@ -278,7 +287,12 @@ export function WorkoutPage({ id }: { id: string }) {
                       onClick={() => goStep(i)}
                       type="button"
                     >
-                      <span className={cn("relative w-full overflow-hidden rounded-full bg-muted transition-[height]", i === stepIndex ? "h-2.5 ring-2 ring-primary/35" : "h-1.5")}>
+                      <span
+                        className={cn(
+                          "relative w-full overflow-hidden rounded-full bg-foreground/10 transition-[height]",
+                          i === stepIndex ? "h-3 shadow-[0_0_12px_color-mix(in_oklab,var(--tint)_55%,transparent)] ring-2 ring-primary/40" : "h-2"
+                        )}
+                      >
                         <motion.span
                           animate={{ width: `${p.total ? (p.done / p.total) * 100 : 0}%` }}
                           className={cn("absolute inset-y-0 left-0 rounded-full", p.complete ? "bg-success" : "bg-primary")}
@@ -289,7 +303,7 @@ export function WorkoutPage({ id }: { id: string }) {
                     </button>
                   );
                 })}
-                <button aria-label="Add exercise" className="ml-1 grid size-7 shrink-0 place-items-center rounded-full bg-muted text-muted-foreground active:bg-accent" onClick={openPicker} type="button">
+                <button aria-label="Add exercise" className="ml-1 grid size-7 shrink-0 place-items-center rounded-full bg-foreground/10 text-foreground active:bg-accent" onClick={openPicker} type="button">
                   <Plus className="size-4" strokeWidth={1.75} />
                 </button>
               </div>
@@ -304,26 +318,72 @@ export function WorkoutPage({ id }: { id: string }) {
             </AnimatePresence>
 
             <div className="flex flex-col gap-3">
+              <AnimatePresence initial={false}>
+                {progress?.complete ? (
+                  <motion.div
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    className="flex items-center gap-3 rounded-2xl bg-success/15 px-4 py-3"
+                    exit={{ opacity: 0, scale: 0.98 }}
+                    initial={reduce ? { opacity: 0 } : { opacity: 0, y: 10, scale: 0.96 }}
+                    key="done"
+                    role="status"
+                    transition={spring}
+                  >
+                    <motion.span
+                      animate={{ scale: 1, rotate: 0 }}
+                      className="grid size-8 shrink-0 place-items-center rounded-full bg-success text-background"
+                      initial={reduce ? false : { scale: 0.3, rotate: -30 }}
+                      transition={{ type: "spring", stiffness: 520, damping: 14, delay: 0.08 }}
+                    >
+                      <Check className="size-[18px]" strokeWidth={2.5} />
+                    </motion.span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-[15px] font-semibold text-success">{nextStep ? "Exercise done" : "Last exercise done"}</span>
+                      <span className="block truncate text-[13px] text-muted-foreground">{nextStep ? `Next: ${names(nextStep.entryIds)}` : "Finish when you're ready"}</span>
+                    </span>
+                  </motion.div>
+                ) : null}
+              </AnimatePresence>
               {nextStep ? (
-                <button className="surface flex items-center gap-3 rounded-2xl px-4 py-3 text-left" onClick={() => goStep(stepIndex + 1)} type="button">
-                  <span className="text-[12px] font-medium text-muted-foreground">Up next</span>
-                  <span className="min-w-0 flex-1 truncate text-[15px] font-medium">{names(nextStep.entryIds)}</span>
-                  {lastTop ? <span className="sets shrink-0 text-[13px] text-muted-foreground">{format.shortSet(lastTop, nextTrack)}</span> : null}
+                <button className="surface relative flex items-center gap-3 overflow-hidden rounded-2xl py-3 pr-3 pl-5 text-left active:bg-accent" onClick={() => goStep(stepIndex + 1)} type="button">
+                  <span aria-hidden="true" className="absolute inset-y-2 left-0 w-1 rounded-r-full bg-primary" />
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-[12px] font-semibold text-primary">Up next</span>
+                    <span className="block truncate text-[16px] font-semibold">{names(nextStep.entryIds)}</span>
+                  </span>
+                  {lastTop ? <span className="sets shrink-0 rounded-lg bg-muted px-2 py-1 text-[13px] text-muted-foreground">{format.shortSet(lastTop, nextTrack)}</span> : null}
+                  <ChevronRight className="size-5 shrink-0 text-muted-foreground" strokeWidth={1.75} />
                 </button>
               ) : null}
               <div className="flex gap-2">
                 <Button aria-label="Previous exercise" className="w-[92px]" disabled={stepIndex === 0} onClick={() => goStep(stepIndex - 1)} size="lg" variant="secondary">
                   <ChevronLeft className="size-5" strokeWidth={1.75} /> Back
                 </Button>
-                {nextStep ? (
-                  <Button className="flex-1" onClick={() => goStep(stepIndex + 1)} size="lg" variant={progress?.complete ? "default" : "tinted"}>
-                    Next exercise <ArrowRight className="size-5" strokeWidth={1.75} />
-                  </Button>
-                ) : (
-                  <Button className="flex-1" onClick={finish} size="lg" variant={progress?.complete ? "default" : "tinted"}>
-                    <Check className="size-5" strokeWidth={1.75} /> Finish workout
-                  </Button>
-                )}
+                <motion.div
+                  animate={progress?.complete && !reduce ? { scale: [1, 1.035, 1] } : { scale: 1 }}
+                  className="flex flex-1 rounded-xl"
+                  transition={progress?.complete && !reduce ? { duration: 1.4, repeat: Infinity, ease: "easeInOut" } : spring}
+                >
+                  {nextStep ? (
+                    <Button
+                      className={cn("flex-1", progress?.complete && "shadow-[0_6px_24px_color-mix(in_oklab,var(--tint)_45%,transparent)]")}
+                      onClick={() => goStep(stepIndex + 1)}
+                      size="lg"
+                      variant={progress?.complete ? "default" : "tinted"}
+                    >
+                      Next exercise <ArrowRight className="size-5" strokeWidth={1.75} />
+                    </Button>
+                  ) : (
+                    <Button
+                      className={cn("flex-1", progress?.complete && "shadow-[0_6px_24px_color-mix(in_oklab,var(--tint)_45%,transparent)]")}
+                      onClick={finish}
+                      size="lg"
+                      variant={progress?.complete ? "default" : "tinted"}
+                    >
+                      <Check className="size-5" strokeWidth={1.75} /> Finish workout
+                    </Button>
+                  )}
+                </motion.div>
               </div>
             </div>
           </>
@@ -472,6 +532,36 @@ async function offerSplitUpdate(workout: any) {
   }
 }
 
+// Sets done out of the workout's total, as a ring in the accent color that
+// turns green when every set is in.
+function ProgressRing({ done, total }: { done: number; total: number }) {
+  const r = 26;
+  const length = 2 * Math.PI * r;
+  const share = total ? Math.min(1, done / total) : 0;
+  const complete = total > 0 && done >= total;
+  return (
+    <div aria-label={`${done} of ${total} sets done`} className="relative grid size-[68px] shrink-0 place-items-center" role="img">
+      <svg className="absolute inset-0 -rotate-90" viewBox="0 0 64 64">
+        <circle className="stroke-foreground/10" cx="32" cy="32" fill="none" r={r} strokeWidth="6" />
+        <motion.circle
+          animate={{ strokeDashoffset: length * (1 - share) }}
+          className={complete ? "stroke-success" : "stroke-primary"}
+          cx="32"
+          cy="32"
+          fill="none"
+          initial={false}
+          r={r}
+          strokeDasharray={length}
+          strokeLinecap="round"
+          strokeWidth="6"
+          transition={spring}
+        />
+      </svg>
+      <span className="tabular text-[17px] font-semibold">{total ? Math.round(share * 100) : 0}%</span>
+    </div>
+  );
+}
+
 function DetailsSheet({ open, onClose, workout, change }: { open: boolean; onClose: () => void; workout: any; change: (fn: (d: any) => void) => void }) {
   const [name, setName] = useState(workout.name);
   const [date, setDate] = useState(dateKey(workout.startedAt));
@@ -524,6 +614,7 @@ type SheetKind = null | "menu" | "rest" | "note" | "swap" | "peek" | "edit" | { 
 // `onTitle` replaces the history peek on the title (the list uses it to jump
 // back into focus on this exercise).
 function ExerciseCard({ workout, entry, index, label, live, change, onTitle }: { workout: any; entry: any; index: number; label: any; live: boolean; change: (fn: (d: any) => void) => void; onTitle?: () => void }) {
+  const reduce = useReducedMotion();
   const [sheet, setSheet] = useState<SheetKind>(null);
   const index_ = useValue(exerciseIndex) as Map<string, any>;
   const history = useValue(sessions) as any[];
@@ -774,7 +865,7 @@ function ExerciseCard({ workout, entry, index, label, live, change, onTitle }: {
               return (
                 <motion.div
                   animate={{ opacity: 1, height: "auto" }}
-                  className={cn("relative -mx-1.5 grid items-center gap-1.5 rounded-xl px-3 py-1 transition-colors duration-300", grid, set.done && "bg-success/10", timing && "bg-primary/10")}
+                  className={cn("relative -mx-1.5 grid items-center gap-1.5 rounded-xl px-3 py-1 transition-colors duration-500", grid, set.done && (pr ? "bg-pr/12" : "bg-success/12"), timing && "bg-primary/10")}
                   exit={{ opacity: 0, height: 0 }}
                   initial={{ opacity: 0, height: 0 }}
                   key={set.id}
@@ -833,13 +924,21 @@ function ExerciseCard({ workout, entry, index, label, live, change, onTitle }: {
                       aria-pressed={set.done}
                       className={cn(
                         "relative grid h-10 place-items-center rounded-lg transition-colors duration-150",
-                        pr ? "bg-pr text-background" : set.done ? "bg-success text-background" : "bg-muted text-muted-foreground"
+                        pr ? "bg-pr text-background shadow-[0_0_16px_color-mix(in_oklab,var(--pr)_60%,transparent)]" : set.done ? "bg-success text-background" : "bg-muted text-muted-foreground"
                       )}
                       onClick={() => toggle(setIndex)}
                       type="button"
-                      whileTap={{ scale: 0.97 }}
+                      whileTap={{ scale: 0.92 }}
                     >
-                      {pr ? <Trophy className="size-[18px]" strokeWidth={1.75} /> : <Check className="size-5" strokeWidth={2} />}
+                      <motion.span
+                        animate={{ scale: 1, rotate: 0 }}
+                        className="grid place-items-center"
+                        initial={set.done && !reduce ? { scale: 0.2, rotate: -25 } : false}
+                        key={set.done ? (pr ? "pr" : "done") : "open"}
+                        transition={{ type: "spring", stiffness: 560, damping: 15 }}
+                      >
+                        {pr ? <Trophy className="size-[18px]" strokeWidth={1.75} /> : <Check className="size-5" strokeWidth={set.done ? 2.75 : 2} />}
+                      </motion.span>
                     </motion.button>
                   )}
                 </motion.div>
