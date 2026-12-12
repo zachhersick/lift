@@ -9,6 +9,16 @@
 
 export const RELEASES = [
   {
+    id: "2026-12-12",
+    title: "A livelier workout screen",
+    items: [
+      {
+        title: "Focus mode with more energy",
+        body: "The workout screen now shows a big timer and a ring that fills as you log sets. Checking a set pops, finishing an exercise tells you what's next, and the Next button lights up when you're ready to move on."
+      }
+    ]
+  },
+  {
     id: "2026-12-10",
     title: "Training programs, side-by-side tracking and assessments",
     items: [
