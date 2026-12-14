@@ -3,7 +3,7 @@
 
 import { liftProgress } from "./coach.js";
 import { finished, mean, orderedDays, suggestion, trackOf, workingSets } from "./core.js";
-import { GO_TO, MAIN_MUSCLES, VOLUME_RANGE, groupOf, isCompound, isPull, isPush, lifting, secondaryGroups, splitWeeklySets } from "./volume.js";
+import { GO_TO, MAIN_MUSCLES, VOLUME_RANGE, freshRange, groupOf, isCompound, isPull, isPush, lifting, secondaryGroups, splitWeeklySets } from "./volume.js";
 
 // ---------- split analyzer ----------
 
@@ -307,8 +307,7 @@ export function analyzeSplit({ splitDays = [], exerciseIndex = new Map(), workou
   for (const lift of liftProgress(workouts, exerciseIndex, { now, limit: 30 }).filter((row) => row.stalledFor >= 3)) {
     const found = training.flatMap((day) => day.exercises).find((item) => item.exerciseId === lift.exerciseId && !item._why);
     if (!found) continue;
-    const compound = isCompound(exerciseIndex.get(lift.exerciseId));
-    const [repMin, repMax] = (found.repMax || 12) <= 8 ? [8, 12] : compound ? [5, 8] : [12, 20];
+    const [repMin, repMax] = freshRange(found.repMax, isCompound(exerciseIndex.get(lift.exerciseId)));
     if (found.repMin === repMin && found.repMax === repMax) continue;
     Object.assign(found, { repMin, repMax });
     note(found, 7, `${lift.name} hasn't beaten its best in ${lift.stalledFor} sessions. A new rep range is a fresh stimulus, and light and heavy loads build muscle alike when sets go near failure.`, "Kassiano et al., 2022; Schoenfeld et al., 2017; your logs");

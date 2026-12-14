@@ -34,6 +34,7 @@ const SOURCES = [
   ["Maeo et al., 2023", "Eur J Sport Sci", "Overhead triceps extensions grew the triceps about 40% more than pushdowns."],
   ["Maeo et al., 2021", "Med Sci Sports Exerc", "Seated leg curls, which stretch the hamstrings more, grew them more than lying curls."],
   ["Kinoshita et al., 2023", "Front Physiol", "Standing calf raises grew the gastrocnemius; seated raises barely did."],
+  ["Iversen et al., 2021", "Sports Med", "Short on time: put multi-joint lifts first and keep at least 4 sets per muscle a week."],
   ["Kassiano et al., 2022", "J Strength Cond Res", "Varying exercises and loading can refresh progress without losing gains."],
   ["Bell et al., 2023", "Sports Med Open", "Deloading: briefly cutting volume and effort to shed accumulated fatigue."],
   ["Morton et al., 2018", "Br J Sports Med", "Protein helps muscle gain up to about 1.6 g/kg a day, with 2.2 g/kg as the upper end."],

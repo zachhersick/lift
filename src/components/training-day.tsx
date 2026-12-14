@@ -1,10 +1,11 @@
 // A training day's sessions on Today: each with its kind, size, time and
 // whether it's done, skipped, put off or still to do, plus the sheet that
 // starts, skips or puts one off.
-import { Check, Clock, MoreHorizontal, Play, SkipForward } from "lucide-react";
+import { Check, Clock, MoreHorizontal, Play, SkipForward, Timer } from "lucide-react";
 import { useState } from "react";
+import { ShortSheet } from "@/components/adapt-sheets";
 import { Card, Row, Sheet } from "@/components/kit";
-import { markSession, startSession } from "@/lib/actions.js";
+import { markSession, shortChoices, startSession } from "@/lib/actions.js";
 import { SESSION_LABELS } from "@/lib/model.js";
 import { go } from "@/lib/router.js";
 import * as format from "@/lib/format.js";
@@ -67,8 +68,9 @@ export function SessionRows({ occurrence, onMore }: { occurrence: any; onMore: (
 }
 
 // Start, skip, put off or bring back one session.
-export function SessionSheet({ occurrence, row, onClose }: { occurrence: any; row: any; onClose: () => void }) {
+export function SessionSheet({ occurrence, row, onClose, onShort }: { occurrence: any; row: any; onClose: () => void; onShort: (session: any) => void }) {
   const session = row?.session;
+  const canShorten = Boolean(session && shortChoices(occurrence, session).options.length);
   const act = async (status: string | null) => {
     onClose();
     await markSession(occurrence, session.id, status);
@@ -90,6 +92,17 @@ export function SessionSheet({ occurrence, row, onClose }: { occurrence: any; ro
               title="Start session"
               tone="action"
             />
+            {canShorten ? (
+              <Row
+                icon={Timer}
+                onClick={() => {
+                  onClose();
+                  onShort(session);
+                }}
+                subtitle="Trim it to the minutes you have"
+                title="Short on time"
+              />
+            ) : null}
             {row.status === "skipped" || row.status === "later" ? (
               <Row icon={Clock} onClick={() => act(null)} subtitle="Count it as still to do" title={row.status === "skipped" ? "Undo skip" : "Back to today"} />
             ) : (
@@ -109,10 +122,12 @@ export function SessionSheet({ occurrence, row, onClose }: { occurrence: any; ro
 // on and for earlier days left unfinished.
 export function TrainingDaySessions({ occurrence }: { occurrence: any }) {
   const [more, setMore] = useState<any>(null);
+  const [short, setShort] = useState<any>(null);
   return (
     <>
       <SessionRows occurrence={occurrence} onMore={setMore} />
-      <SessionSheet occurrence={occurrence} onClose={() => setMore(null)} row={more ? occurrence.sessions.find((r: any) => r.session.id === more.session.id) || more : null} />
+      <ShortSheet occurrence={occurrence} onClose={() => setShort(null)} open={Boolean(short)} session={short} />
+      <SessionSheet occurrence={occurrence} onClose={() => setMore(null)} onShort={setShort} row={more ? occurrence.sessions.find((r: any) => r.session.id === more.session.id) || more : null} />
     </>
   );
 }

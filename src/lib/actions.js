@@ -1,7 +1,7 @@
 // Things several pages do: start a workout or a session, skip one, finish a
 // training day, set up a split.
-import { activeWorkout, currentSplit, exerciseIndex, program, records, routines, save, saveMany, settings, splits, update } from "./store.js";
-import { daySessions, MAIN_SESSION, MAIN_SPLIT, occurrencePlan, splitIdOf, uid, workoutFromDay, workoutFromSession } from "./model.js";
+import { activeWorkout, currentSplit, exerciseIndex, program, records, routines, save, saveMany, sessions, settings, splits, update } from "./store.js";
+import { daySessions, MAIN_SESSION, MAIN_SPLIT, occurrencePlan, shortOptions, splitIdOf, uid, workoutFromDay, workoutFromSession } from "./model.js";
 import { go } from "./router.js";
 import { ask } from "./dialogs";
 
@@ -53,12 +53,22 @@ function occurrenceRecord(occurrence, change = {}, now = Date.now()) {
   };
 }
 
-// Starts one session of a training day. Completing it is the workout being
-// finished; the day moves on once its required sessions are done or skipped.
-export async function startSession(occurrence, session) {
+const sessionWorkout = (occurrence, session, now) =>
+  workoutFromSession(occurrence.day, session, { occurrence: occurrence.id, sessionCount: occurrence.sessions.length, now, defaultRest: settings.value.defaultRest, exerciseIndex: exerciseIndex.value });
+
+// How long a session usually takes and its shorter versions, each a workout
+// ready for startSession's `short`.
+export function shortChoices(occurrence, session) {
+  return shortOptions(sessionWorkout(occurrence, session, Date.now()), { exerciseIndex: exerciseIndex.value, workouts: sessions.value, planned: session.minutes });
+}
+
+// Starts one session of a training day, or a shorter version of it.
+// Completing it is the workout being finished; the day moves on once its
+// required sessions are done or skipped.
+export async function startSession(occurrence, session, { short = null } = {}) {
   if (await busy()) return;
   const now = Date.now();
-  const workout = workoutFromSession(occurrence.day, session, { occurrence: occurrence.id, sessionCount: occurrence.sessions.length, now, defaultRest: settings.value.defaultRest, exerciseIndex: exerciseIndex.value });
+  const workout = short ? { ...short, startedAt: now } : sessionWorkout(occurrence, session, now);
   await saveMany([...(records.value.get(occurrence.id) ? [] : [occurrenceRecord(occurrence, {}, now)]), workout]);
   go(`workout/${workout.id}`);
 }

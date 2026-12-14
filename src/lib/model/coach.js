@@ -2,7 +2,7 @@
 // weekly review read, and insights(), the rule cards. Each card has an
 // `area` and a `source`; keep the Coach page reference list in step.
 
-import { dateKey, e1rm, exerciseHistory, exerciseCategory, finished, live, mean, orderedDays, trackOf, trend, workingSets, workoutSetCount, workoutVolume } from "./core.js";
+import { dateKey, e1rm, exerciseHistory, exerciseCategory, finished, live, mean, orderedDays, stalledSince, trackOf, trend, workingSets, workoutSetCount, workoutVolume } from "./core.js";
 import { countsForStrength, nextSplitDay, programState, STRENGTH_CATEGORIES, strengthItems } from "./program.js";
 import { assessmentSeries, asymmetry } from "./assessments.js";
 import { DAY_MS, RATE_BANDS, dailyIntake, dayTotals, energyPlan, microAverages, rateStatus, shiftDateKey, weightRate } from "./nutrition.js";
@@ -32,14 +32,7 @@ export function liftProgress(workouts, exerciseIndex = null, { now = Date.now(),
     const history = exerciseHistory(workouts, exerciseId, { before: now + 1 }).filter((point) => point.bestE1rm > 0);
     const recent = history.filter((point) => point.date >= from);
     if (!recent.length) continue;
-    let best = 0;
-    let since = 0;
-    for (const point of history) {
-      if (point.bestE1rm > best + 0.01) {
-        best = point.bestE1rm;
-        since = 0;
-      } else since += 1;
-    }
+    const since = stalledSince(history);
     const first = recent[0];
     const last = recent[recent.length - 1];
     const change = ((last.bestE1rm - first.bestE1rm) / first.bestE1rm) * 100;

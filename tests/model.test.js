@@ -10,6 +10,7 @@ import { BUILT_IN, slug, TEMPLATES } from "../src/lib/exercises.js";
 import { findCurrentSplit, fromAssistant, listSplits, MAIN_SPLIT, MAIN_SPLIT_NAME, splitIdOf } from "../src/lib/model.js";
 import { assessmentSeries, asymmetry, cleanAssessment, programContext } from "../src/lib/model.js";
 import { countsForVolume, entrySetCount, entrySide, exerciseCategory, liftProgress, newEntry, sideRows, TRACKS, workoutSetCount } from "../src/lib/model.js";
+import { applyUnstick, estimateMinutes, shortenWorkout, shortOptions, stalledSince, timeScale, unstickOptions } from "../src/lib/model.js";
 import { copySessions, daySessions, MAIN_SESSION, newer, occurrenceId, occurrencePlan, programState, programSummary, storedSessions, strengthItems, workoutFromSession } from "../src/lib/model.js";
 
 const day = (id, position, extra = {}) => ({ id, kind: "splitDay", name: id, position, exercises: [], ...extra });
@@ -1631,4 +1632,187 @@ test("what's new lists releases newest first, in plain words, and shows only uns
   assert.deepEqual(unseenReleases(latestRelease.id), []);
   assert.deepEqual(unseenReleases("2000-01-01"), RELEASES);
   assert.deepEqual(unseenReleases(null), [latestRelease], "someone who has never seen it gets the latest only");
+});
+
+// ---------- short on time ----------
+
+const LIBRARY = new Map(BUILT_IN.map((exercise) => [exercise.id, exercise]));
+const idOf = (name) => BUILT_IN.find((exercise) => exercise.name === name).id;
+const plan = (name, targetSets = 3, extra = {}) => ({ exerciseId: idOf(name), targetSets, repMin: 8, repMax: 12, restSec: 120, ...extra });
+const PUSH_PLAN = [plan("Bench Press", 4), plan("Overhead Press"), plan("Cable Fly"), plan("Dumbbell Lateral Raise"), plan("Rope Pushdown"), plan("Overhead Cable Extension")];
+const started = (exercises, extra = {}) => workoutFromDay(day("push", 0, { exercises }), { exerciseIndex: LIBRARY, extra: { category: "strength", ...extra } });
+const namesOf = (w) => w.entries.map((e) => LIBRARY.get(e.exerciseId).name);
+
+test("a short workout fits the time and keeps the multi-joint lifts", () => {
+  const full = started(PUSH_PLAN);
+  const { full: usual, options } = shortOptions(full, { exerciseIndex: LIBRARY });
+  assert.ok(usual > 45, `the full session is long (${usual})`);
+  assert.deepEqual(options.map((o) => o.minutes), [20, 30, 45]);
+  for (const option of options) {
+    assert.ok(option.about <= option.minutes, `${option.about} fits ${option.minutes}`);
+    assert.equal(option.workout.entries.length + option.workout.shortened.left.length, PUSH_PLAN.length, "nothing is lost track of");
+    for (const entry of option.workout.entries) assert.ok(entry.sets.length >= 2 && entry.sets.length <= 4);
+  }
+  assert.deepEqual(namesOf(options[1].workout).slice(0, 2), ["Bench Press", "Overhead Press"]);
+  const pair = started([plan("Bench Press", 4), plan("Overhead Press", 3)]);
+  const less = shortenWorkout(pair, estimateMinutes(pair, LIBRARY) - 1, { exerciseIndex: LIBRARY });
+  assert.deepEqual(less.entries.map((e) => e.sets.length), [3, 3], "sets come off the longest lift first, only as needed");
+  assert.ok(namesOf(options[2].workout).length >= namesOf(options[0].workout).length);
+  assert.equal(full.entries.length, PUSH_PLAN.length, "the full workout isn't touched");
+});
+
+test("muscles already trained this week are left out first", () => {
+  const now = new Date(2026, 5, 11, 18).getTime();
+  const triceps = workout("t", now - 86_400_000, null, [entry(idOf("Rope Pushdown"), Array.from({ length: 9 }, () => set(50, 10)))]);
+  const only = [plan("Bench Press"), plan("Rope Pushdown"), plan("Dumbbell Lateral Raise")];
+  const short = shortenWorkout(started(only), 18, { exerciseIndex: LIBRARY, workouts: [triceps], now });
+  assert.deepEqual(short.shortened.left.map((e) => LIBRARY.get(e.exerciseId).name), ["Rope Pushdown"]);
+});
+
+test("a short workout always keeps an exercise and unlinks broken supersets", () => {
+  const paired = [plan("Bench Press", 3, { supersetId: "a" }), plan("Rope Pushdown", 3, { supersetId: "a" })];
+  const short = shortenWorkout(started(paired), 1, { exerciseIndex: LIBRARY });
+  assert.deepEqual(namesOf(short), ["Bench Press"]);
+  assert.equal(short.entries[0].supersetId, null);
+  assert.equal(short.shortened.left[0].supersetId, null);
+  const one = started([plan("Bench Press", 1)]);
+  assert.deepEqual(shortOptions(one, { exerciseIndex: LIBRARY }).options, [], "already short");
+  assert.deepEqual(shortOptions(started([]), { exerciseIndex: LIBRARY }).options, []);
+});
+
+test("one-sided exercises lose whole pairs, and corrective sessions trim from the end", () => {
+  const index = new Map([...LIBRARY, ["split-squat", { id: "split-squat", name: "Split Squat", muscle: "quads", equipment: "dumbbell", sides: "alternating" }], ["balance", { id: "balance", name: "Balance", track: "timed", category: "balance", sides: "sequential" }], ["dead-bug", { id: "dead-bug", name: "Dead Bug", category: "corrective" }]]);
+  const build = (list, category) => workoutFromDay(day("d", 0, { exercises: list }), { exerciseIndex: index, extra: { category } });
+  const lunge = shortenWorkout(build([{ exerciseId: "split-squat", targetSets: 4, repMin: 8, repMax: 12 }], "strength"), 5, { exerciseIndex: index });
+  assert.deepEqual(lunge.entries[0].sets.map((s) => s.side), ["L", "R", "L", "R"]);
+  const home = build([{ exerciseId: "dead-bug", targetSets: 3, restSec: 60 }, { exerciseId: "balance", targetSets: 3, restSec: 60, secMin: 60, secMax: 60 }], "corrective");
+  const short = shortenWorkout(home, 4, { exerciseIndex: index });
+  assert.deepEqual(short.entries.map((e) => e.exerciseId), ["dead-bug"]);
+  assert.deepEqual(short.shortened.left.map((e) => [e.exerciseId, e.sets.length]), [["balance", 6]], "put back whole");
+});
+
+test("time estimates follow your pace, within reason", () => {
+  const full = started(PUSH_PLAN);
+  const estimate = estimateMinutes(full, LIBRARY);
+  const done = (id, at, minutes) => ({ ...full, id, startedAt: at, finishedAt: at + minutes * 60_000, entries: full.entries.map((e) => ({ ...e, sets: e.sets.map((s) => ({ ...s, weight: 50, reps: 10, done: true })) })) });
+  assert.equal(timeScale([], LIBRARY), 1);
+  assert.equal(timeScale([], LIBRARY, { planned: estimate * 1.2, estimate }).toFixed(1), "1.2");
+  assert.equal(timeScale([done("a", 1, estimate * 1.3), done("b", 2e8, estimate * 1.3), done("c", 4e8, 235)], LIBRARY).toFixed(1), "1.3", "one forgotten Finish doesn't count");
+  assert.equal(timeScale([done("a", 1, 230), done("b", 2e8, 230)], LIBRARY), 1.6);
+});
+
+test("finishing a short workout completes its session and proposes no cuts to the split", () => {
+  const push = day("push", 0, { exercises: PUSH_PLAN });
+  const days = [push, day("pull", 1, { exercises: [plan("Lat Pulldown")] })];
+  const before = programState({ days, workouts: [], occurrences: [] });
+  const [session] = daySessions(push, []);
+  const full = workoutFromSession(push, session, { occurrence: before.current.id, exerciseIndex: LIBRARY, now: 1000 });
+  const short = shortenWorkout(full, 20, { exerciseIndex: LIBRARY });
+  assert.ok(short.shortened.left.length);
+  assert.deepEqual(splitDiff(session, short).changes, []);
+  const record = { id: before.current.id, kind: "occurrence", splitDayId: "push", after: before.current.after, openedAt: 1000, plan: occurrencePlan(before.current.sessions), skipped: {}, later: {} };
+  const finishedShort = { ...short, finishedAt: 2000, entries: short.entries.map((e) => ({ ...e, sets: e.sets.map((s) => ({ ...s, weight: 50, reps: 8, done: true })) })) };
+  assert.equal(programState({ days, workouts: [finishedShort], occurrences: [record] }).current.day.id, "pull");
+});
+
+// ---------- unstick a lift ----------
+
+const ONE_DAY = 86_400_000;
+const STALL_NOW = new Date(2026, 5, 20, 18).getTime();
+// One session per entry of `tops`, three days apart, the last three days ago.
+const loggedLift = (id, tops, extra = {}) => tops.map(([weight, reps], i) => workout(`${id}-${i}`, STALL_NOW - (tops.length - i) * 3 * ONE_DAY, "push", [entry(id, [set(weight, reps), set(weight, reps), set(weight, reps)], { repMin: 8, repMax: 12, ...extra })]));
+const stuck = (id, tops, { exercise = LIBRARY.get(id), target = {}, now = STALL_NOW, lifts = loggedLift(id, tops) } = {}) => {
+  const today = newEntry(id, { targetSets: 3, repMin: 8, repMax: 12, ...target }, 120, exercise);
+  return { today, offer: unstickOptions(today, exercise, exerciseHistory(lifts, id, { before: now }), { now }) };
+};
+const BENCH_ID = idOf("Bench Press");
+const FLAT_TOPS = [[135, 10], [135, 10], [135, 10], [135, 10], [135, 10]];
+
+test("a flat lift is offered a new rep range at a loadable weight", () => {
+  const { offer } = stuck(BENCH_ID, FLAT_TOPS);
+  assert.equal(offer.since, 4);
+  assert.equal(offer.why, "flat");
+  const best = offer.options.find((o) => o.best);
+  assert.deepEqual([best.kind, best.repMin, best.repMax], ["range", 5, 8]);
+  assert.ok(best.rows.every((row) => row.weight > 135 && row.weight < e1rm(135, 10) && row.weight % 5 === 0 && row.reps === 5));
+  const back = offer.options.find((o) => o.kind === "backoff");
+  assert.deepEqual(back.rows.map((row) => row.weight), [135, 120, 120]);
+  assert.equal(offer.options.filter((o) => o.best).length, 1);
+});
+
+test("a sliding lift, or one after a long break, is offered a lighter day", () => {
+  const down = stuck(BENCH_ID, [[155, 10], [155, 10], [155, 10], [145, 9], [140, 8], [135, 8]]).offer;
+  assert.equal(down.why, "down");
+  const reset = down.options.find((o) => o.best);
+  assert.deepEqual([reset.kind, reset.rows[0].weight, reset.rows[0].reps], ["reset", 120, 8]);
+  const away = stuck(BENCH_ID, FLAT_TOPS, { now: STALL_NOW + 14 * ONE_DAY }).offer;
+  assert.deepEqual([away.why, away.options.find((o) => o.best).kind], ["break", "reset"]);
+});
+
+test("unsticking stays out of the way when it doesn't fit", () => {
+  assert.equal(stuck(BENCH_ID, [[135, 8], [135, 9], [135, 10]]).offer, null, "improving");
+  assert.equal(stuck(BENCH_ID, []).offer, null, "new");
+  assert.equal(stuck(BENCH_ID, FLAT_TOPS, { exercise: { ...LIBRARY.get(BENCH_ID), category: "corrective" } }).offer, null);
+  assert.equal(stuck(BENCH_ID, FLAT_TOPS, { exercise: { ...LIBRARY.get(BENCH_ID), equipment: "bodyweight" } }).offer, null);
+  const { today } = stuck(BENCH_ID, FLAT_TOPS);
+  today.sets[0] = { ...today.sets[0], weight: 135, reps: 10, done: true };
+  assert.equal(unstickOptions(today, LIBRARY.get(BENCH_ID), exerciseHistory(loggedLift(BENCH_ID, FLAT_TOPS), BENCH_ID), { now: STALL_NOW }), null, "already started");
+  const recent = loggedLift(BENCH_ID, FLAT_TOPS);
+  recent[2].entries[0].unstick = { kind: "reset", rows: [] };
+  assert.equal(stuck(BENCH_ID, FLAT_TOPS, { lifts: recent }).offer, null, "changed 3 sessions ago");
+  const older = loggedLift(BENCH_ID, FLAT_TOPS);
+  older[1].entries[0].unstick = { kind: "reset", rows: [] };
+  assert.ok(stuck(BENCH_ID, FLAT_TOPS, { lifts: older }).offer, "enough time has passed");
+});
+
+test("very light lifts never get an impossible weight", () => {
+  const raise = idOf("Dumbbell Lateral Raise");
+  const { offer } = stuck(raise, [[10, 12], [10, 12], [10, 12], [10, 12]]);
+  for (const option of offer.options) for (const row of option.rows) assert.ok(row.weight >= 5 && row.weight % 5 === 0);
+  assert.equal(stuck(raise, [[5, 12], [5, 12], [5, 12], [5, 12]]).offer, null, "nothing lighter to load");
+});
+
+test("each side of a one-sided lift gets its own numbers", () => {
+  const press = { id: "one-arm", name: "One-arm Press", muscle: "chest", equipment: "dumbbell", sides: "alternating" };
+  const lifts = [0, 1, 2, 3, 4].map((i) => workout(`s${i}`, STALL_NOW - (5 - i) * 3 * ONE_DAY, "push", [entry("one-arm", [set(50, 10, { side: "L" }), set(60, 10, { side: "R" }), set(50, 10, { side: "L" }), set(60, 10, { side: "R" })])]));
+  const { today, offer } = stuck("one-arm", FLAT_TOPS, { exercise: press, lifts });
+  const changed = applyUnstick(today, offer.options.find((o) => o.kind === "reset"));
+  assert.deepEqual(changed.sets.slice(0, 2).map((s, i) => [s.side, placeholderFor(changed, i, null, null).weight]), [["L", 45], ["R", 55]]);
+});
+
+test("a chosen change fills every set, and taking it off restores the plan", () => {
+  const { today, offer } = stuck(BENCH_ID, FLAT_TOPS);
+  const previous = loggedLift(BENCH_ID, FLAT_TOPS).at(-1).entries[0];
+  const range = offer.options.find((o) => o.kind === "range");
+  const changed = applyUnstick(today, range);
+  assert.deepEqual([changed.repMin, changed.repMax, changed.unstick.kind], [5, 8, "range"]);
+  assert.equal(placeholderFor(changed, 1, previous, null).weight, range.rows[1].weight);
+  assert.equal(placeholderFor({ ...changed, sets: [...changed.sets, { id: "x", type: "working" }] }, 3, previous, null).weight, range.rows[2].weight, "an added set follows");
+  assert.equal(placeholderFor({ ...changed, sets: [{ id: "w", type: "warmup" }, ...changed.sets] }, 0, previous, null).weight === range.rows[0].weight, false, "warm-ups don't");
+  assert.deepEqual(applyUnstick(changed, null), today);
+  const swapped = applyUnstick(changed, offer.options.find((o) => o.kind === "backoff"));
+  assert.deepEqual([swapped.repMin, swapped.repMax], [8, 12], "another choice starts from the plan");
+  assert.equal(placeholderFor(today, 0, previous, null).weight, 135);
+});
+
+test("a rep range tried once can be kept, or next time goes back to the old weight", () => {
+  const { today, offer } = stuck(BENCH_ID, FLAT_TOPS);
+  const changed = applyUnstick(today, offer.options.find((o) => o.kind === "range"));
+  const done = { ...changed, sets: changed.sets.map((s) => ({ ...s, weight: 145, reps: 5, done: true })) };
+  const session = { exercises: [plan("Bench Press", 3)] };
+  const diff = splitDiff(session, { entries: [changed] }, () => "Bench");
+  assert.deepEqual(diff.changes, ["Bench: 5–8 reps"]);
+  assert.deepEqual([diff.exercises[0].repMin, diff.exercises[0].repMax], [5, 8]);
+  const short = splitDiff({ exercises: PUSH_PLAN }, { entries: [changed], shortened: { minutes: 20, left: [] } }, () => "Bench");
+  assert.deepEqual(short.changes, ["Bench: 5–8 reps"]);
+  assert.equal(short.exercises.length, PUSH_PLAN.length);
+  const back = suggestion(done, { repMin: 8, repMax: 12 }, 5);
+  assert.deepEqual([back.kind, back.weight, back.reps], ["back", 135, 8]);
+  assert.deepEqual(placeholderFor(today, 0, done, back).weight, 135);
+  assert.equal(suggestion(done, { repMin: 5, repMax: 8 }, 5).weight, 145, "kept: carries on from there");
+});
+
+test("sessions since a lift's best count from the last new best", () => {
+  assert.equal(stalledSince([]), 0);
+  assert.equal(stalledSince([{ bestE1rm: 100 }, { bestE1rm: 110 }, { bestE1rm: 110 }, { bestE1rm: 105 }]), 2);
 });

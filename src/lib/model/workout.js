@@ -64,7 +64,9 @@ export function nextInSuperset(entries, index) {
 // The split day's exercise list rewritten to match a workout as you set it
 // up (pass it before unchecked sets are dropped): same order, exercises and
 // working-set rows. Targets already set (rep range, rest) are kept.
-// `changes` describes what's different.
+// `changes` describes what's different. A rep range you switched to because
+// the lift was stuck counts as a change; a workout cut short for time says
+// nothing else about the plan.
 export function splitDiff(day, workout, nameOf = (id) => id) {
   const before = day?.exercises || [];
   const entries = (workout?.entries || []).filter((entry) => entry.sets?.some((set) => set.type !== "warmup"));
@@ -75,14 +77,19 @@ export function splitDiff(day, workout, nameOf = (id) => id) {
     const of = (side) => sets.filter((set) => set.side === side).length;
     return Math.max(of("L"), of("R"), 1);
   };
+  const ranges = new Map(entries.filter((entry) => entry.unstick?.kind === "range").map((entry) => [entry.exerciseId, { repMin: entry.repMin, repMax: entry.repMax }]));
+  const rangeChanges = [...ranges]
+    .filter(([id, range]) => before.some((item) => item.exerciseId === id && (item.repMin !== range.repMin || item.repMax !== range.repMax)))
+    .map(([id, range]) => `${nameOf(id)}: ${range.repMin}–${range.repMax} reps`);
+  if (workout?.shortened) return { changes: rangeChanges, exercises: before.map((item) => ({ ...item, ...ranges.get(item.exerciseId) })) };
   const after = entries.map((entry) => {
     const existing = before.find((item) => item.exerciseId === entry.exerciseId) || {};
     return {
       ...existing,
       exerciseId: entry.exerciseId,
       targetSets: planned(entry),
-      repMin: existing.repMin ?? entry.repMin ?? 8,
-      repMax: existing.repMax ?? entry.repMax ?? 12,
+      repMin: ranges.get(entry.exerciseId)?.repMin ?? existing.repMin ?? entry.repMin ?? 8,
+      repMax: ranges.get(entry.exerciseId)?.repMax ?? existing.repMax ?? entry.repMax ?? 12,
       restSec: existing.restSec ?? entry.restSec ?? 120,
       supersetId: entry.supersetId ?? null
     };
@@ -99,6 +106,7 @@ export function splitDiff(day, workout, nameOf = (id) => id) {
   }
   const groups = (list) => list.map((item) => (item.supersetId ? list.filter((o) => o.supersetId === item.supersetId).map((o) => o.exerciseId).join("+") : "")).join("|");
   if (groups(before) !== groups(after)) changes.push("Supersets changed");
+  changes.push(...rangeChanges);
   return { changes, exercises: after };
 }
 

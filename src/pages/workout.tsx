@@ -4,12 +4,13 @@
 import NumberFlow from "@number-flow/react";
 import {
   ArrowRight, ArrowUp, ArrowUpDown, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Eye, Flame, Flag, Link2, List, MoreHorizontal, NotebookPen, Pencil, Play, Plus,
-  Repeat2, Square, Timer, Trash2, Trophy, Unlink, X
+  Repeat2, Shuffle, Square, Timer, Trash2, Trophy, Unlink, X
 } from "lucide-react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import HoldButton from "@/components/kokonutui/hold-button";
 import WheelPicker from "@/components/kokonutui/wheel-picker";
+import { UnstickSheet, unstickText } from "@/components/adapt-sheets";
 import { LineChart } from "@/components/chart";
 import { EditExerciseSheet, ExercisePicker } from "@/components/exercise-picker";
 import { Card, Empty, Page, Row, Section, Sheet, SheetAction, softSpring, spring, StatTiles, Stepper, TopBar } from "@/components/kit";
@@ -19,7 +20,8 @@ import { haptic } from "@/lib/haptics.js";
 import { closePad, openPad, pad } from "@/lib/keypad.js";
 import {
   dateKey, daySessions, MAIN_SESSION, sidesOf, exerciseHistory, fromDateKey, isPersonalRecord, newEntry, newSet, nextInSuperset, personalRecords, placeholderFor,
-  previousEntry, splitDiff, stepProgress, suggestion, supersetLabels, uid, warmupSets, workoutSteps, workoutVolume, FIELDS, trackOf, cardioSeconds
+  previousEntry, splitDiff, stepProgress, suggestion, supersetLabels, uid, warmupSets, workoutSteps, workoutVolume, FIELDS, trackOf, cardioSeconds,
+  applyUnstick, unstickOptions
 } from "@/lib/model.js";
 import { notify } from "@/lib/notify";
 import { back, go } from "@/lib/router.js";
@@ -163,6 +165,8 @@ export function WorkoutPage({ id }: { id: string }) {
     await change((draft) => {
       draft.entries = draft.entries.map((entry: any) => ({ ...entry, sets: entry.sets.filter((set: any) => set.done) })).filter((entry: any) => entry.sets.length);
       draft.finishedAt = Date.now();
+      // What was left out no longer needs its set rows.
+      if (draft.shortened) draft.shortened.left = draft.shortened.left.map((entry: any) => ({ exerciseId: entry.exerciseId }));
     });
     const earned = badgeList.value.filter((badge: any) => badge.earnedAt && !had.has(badge.id));
     if (earned.length === 1) notify(`Badge earned: ${earned[0].title}`, { detail: earned[0].detail });
@@ -471,6 +475,30 @@ export function WorkoutPage({ id }: { id: string }) {
         </Empty>
       )}
 
+      {live && workout.shortened?.left?.length ? (
+        <Section title="Left out today">
+          <Card className="divide-y divide-border">
+            {workout.shortened.left.map((item: any) => (
+              <Row key={item.id} title={exerciseName(item.exerciseId)}>
+                <Button
+                  aria-label={`Add back ${exerciseName(item.exerciseId)}`}
+                  onClick={() =>
+                    change((draft) => {
+                      draft.shortened.left = draft.shortened.left.filter((e: any) => e.id !== item.id);
+                      draft.entries.push(item);
+                    })
+                  }
+                  size="sm"
+                  variant="tinted"
+                >
+                  Add back
+                </Button>
+              </Row>
+            ))}
+          </Card>
+        </Section>
+      ) : null}
+
       <Button onClick={openPicker} size="lg" variant="tinted">
         <Plus className="size-5" strokeWidth={1.75} /> Add exercise
       </Button>
@@ -520,7 +548,7 @@ async function offerSplitUpdate(workout: any) {
   const shown = diff.changes.slice(0, 4).join("\n") + (diff.changes.length > 4 ? `\nand ${diff.changes.length - 4} more` : "");
   const yes = await choose({
     title: `Update ${name}?`,
-    message: `Make today's workout the plan for ${name}${session.routine ? " (on every day that uses it)" : ""}:\n${shown}`,
+    message: workout.shortened ? `Keep this for next time${session.routine ? ", on every day that uses it" : ""}:\n${shown}` : `Make today's workout the plan for ${name}${session.routine ? " (on every day that uses it)" : ""}:\n${shown}`,
     actions: [
       { label: `Update ${name}`, value: true, style: "primary" },
       { label: "Keep as is", value: false, style: "cancel" }
@@ -609,7 +637,7 @@ function DetailsSheet({ open, onClose, workout, change }: { open: boolean; onClo
   );
 }
 
-type SheetKind = null | "menu" | "rest" | "note" | "swap" | "peek" | "edit" | { type: number };
+type SheetKind = null | "menu" | "rest" | "note" | "swap" | "peek" | "edit" | "unstick" | { type: number };
 
 // `onTitle` replaces the history peek on the title (the list uses it to jump
 // back into focus on this exercise).
@@ -627,7 +655,10 @@ function ExerciseCard({ workout, entry, index, label, live, change, onTitle }: {
   const fields = FIELDS[track] as string[];
 
   const previous = useMemo(() => previousEntry(history, entry.exerciseId, { before: workout.startedAt, excludeId: workout.id }), [history, entry.exerciseId, workout.startedAt]);
-  const prior = useMemo(() => personalRecords(exerciseHistory(history, entry.exerciseId, { before: workout.startedAt, excludeId: workout.id })), [history, entry.exerciseId, workout.startedAt]);
+  const points = useMemo(() => exerciseHistory(history, entry.exerciseId, { before: workout.startedAt, excludeId: workout.id }), [history, entry.exerciseId, workout.startedAt]);
+  const prior = useMemo(() => personalRecords(points), [points]);
+  // A lift with no new best in a while gets ways to change it today.
+  const stuck = live && !entry.unstick ? (unstickOptions(entry, exercise, points, { bar: s.barWeight, plates: s.plates, step: s.step, now: workout.startedAt }) as any) : null;
   const hint = suggestion(previous?.entry, { repMin: entry.repMin, repMax: entry.repMax }, s.step, track, format.speedUnit(s.unit));
   const sided = entry.sets.some((set: any) => set.side);
   const sideHints = sided ? { L: setHint(entry, { side: "L" }, previous, track, s), R: setHint(entry, { side: "R" }, previous, track, s) } : null;
@@ -641,6 +672,12 @@ function ExerciseCard({ workout, entry, index, label, live, change, onTitle }: {
       const t = draft.entries.find((item: any) => item.id === entry.id);
       if (t) fn(t, draft);
     });
+
+  const setUnstick = (t: any, option: any) => {
+    const next = applyUnstick(t, option) as any;
+    delete t.unstick;
+    Object.assign(t, next);
+  };
 
   const toggle = (setIndex: number) => {
     const set = entry.sets[setIndex];
@@ -800,7 +837,17 @@ function ExerciseCard({ workout, entry, index, label, live, change, onTitle }: {
           </div>
         ) : null}
 
-        {sideHints && (sideHints.L || sideHints.R) ? (
+        {entry.unstick ? (
+          <p className="mx-1.5 mt-3 flex min-h-8 items-center gap-1.5 text-[13px] font-medium text-primary">
+            <Shuffle className="size-3.5 shrink-0" strokeWidth={1.75} />
+            <span className="min-w-0 flex-1">{unstickText(entry.unstick)}</span>
+            {live && !entry.sets.some((set: any) => set.done && set.type !== "warmup") ? (
+              <button className="h-8 shrink-0 rounded-lg px-2 text-muted-foreground active:opacity-60" onClick={() => changeEntry((t) => setUnstick(t, null))} type="button">
+                Undo
+              </button>
+            ) : null}
+          </p>
+        ) : sideHints && (sideHints.L || sideHints.R) ? (
           <div className="mx-1.5 mt-3 flex flex-col gap-0.5 text-[13px] text-muted-foreground">
             {(["L", "R"] as const).filter((side) => (sideHints as any)[side]).map((side) => (
               <p className={cn("flex items-center gap-1.5", (sideHints as any)[side].kind === "up" && "font-medium text-success")} key={side}>
@@ -819,6 +866,23 @@ function ExerciseCard({ workout, entry, index, label, live, change, onTitle }: {
             {hint ? hint.text : track === "check" ? "Tick each set as you do it." : "First time. This sets your baseline."}
           </p>
         )}
+
+        {stuck ? (
+          <button
+            className="mx-1.5 mt-2 flex min-h-11 w-[calc(100%-12px)] items-center gap-2 rounded-[10px] bg-primary/10 px-3 py-2 text-left text-[14px] transition-colors active:bg-primary/20"
+            onClick={() => {
+              closePad();
+              setSheet("unstick");
+            }}
+            type="button"
+          >
+            <Shuffle className="size-4 shrink-0 text-primary" strokeWidth={1.75} />
+            <span className="min-w-0 flex-1">
+              No new best in {stuck.since} sessions. <span className="font-medium text-primary">Try something different</span>
+            </span>
+            <ChevronRight className="size-4 shrink-0 text-primary" strokeWidth={1.75} />
+          </button>
+        ) : null}
 
         <div aria-hidden="true" className={cn("mt-3 grid gap-1.5 px-1.5 text-[12px] text-muted-foreground", grid)}>
           {headers.map((h, i) => (
@@ -1077,7 +1141,21 @@ function ExerciseCard({ workout, entry, index, label, live, change, onTitle }: {
         ) : null}
       </Sheet>
 
-      <ExercisePicker exclude={[entry.exerciseId]} onClose={() => setSheet(null)} onPick={(picked) => changeEntry((t) => (t.exerciseId = picked.id))} open={sheet === "swap"} title="Swap exercise" />
+      <ExercisePicker exclude={[entry.exerciseId]} onClose={() => setSheet(null)} onPick={(picked) => changeEntry((t) => {
+        setUnstick(t, null);
+        t.exerciseId = picked.id;
+      })} open={sheet === "swap"} title="Swap exercise" />
+      <UnstickSheet
+        name={exercise.name}
+        offer={stuck}
+        onClose={() => setSheet(null)}
+        onPick={(option) => {
+          setSheet(null);
+          changeEntry((t) => setUnstick(t, option));
+        }}
+        open={sheet === "unstick"}
+        unit={s.unit}
+      />
       <EditExerciseSheet id={entry.exerciseId} onClose={() => setSheet(null)} open={sheet === "edit"} />
     </div>
   );
