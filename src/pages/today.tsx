@@ -6,6 +6,7 @@ import { type CSSProperties, useMemo, useState } from "react";
 import ActivityTerrain from "@/components/kokonutui/activity-terrain";
 import { Sparkline } from "@/components/chart";
 import { Card, FadeIn, Page, Row, Section, Sheet, StatTiles, TopBar, motion, softSpring, useWide } from "@/components/kit";
+import { ShortButton } from "@/components/adapt-sheets";
 import { Barbell } from "@/components/plates";
 import { TrainingDaySessions } from "@/components/training-day";
 import { Button } from "@/components/ui/button";
@@ -225,9 +226,12 @@ function UpNext({ next, days, onChoose, blocked }: { next: any; days: any[]; onC
           </>
         ) : (
           <>
-            <Button disabled={blocked} onClick={() => startWorkout(day)} size="lg">
-              <Play className="size-4 fill-current" strokeWidth={1.75} /> Start {day.name}
-            </Button>
+            <div className="flex gap-2">
+              <Button className="min-w-0 flex-1" disabled={blocked} onClick={() => startWorkout(day)} size="lg">
+                <Play className="size-4 fill-current" strokeWidth={1.75} /> <span className="truncate">Start {day.name}</span>
+              </Button>
+              <ShortButton disabled={blocked} occurrence={occurrence} session={occurrence?.sessions[0]?.session} />
+            </div>
             <button className="h-11 rounded-[10px] text-[15px] text-primary transition-opacity active:opacity-60" onClick={onChoose} type="button">
               Choose another day
             </button>
@@ -267,9 +271,12 @@ function DayCard({ occurrence, position, count, onChoose }: { occurrence: any; p
             Open {active.session.name}
           </Button>
         ) : nextRow ? (
-          <Button onClick={() => startSession(occurrence, nextRow.session)} size="lg">
-            <Play className="size-4 fill-current" strokeWidth={1.75} /> Start {nextRow.session.name}
-          </Button>
+          <div className="flex gap-2">
+            <Button className="min-w-0 flex-1" onClick={() => startSession(occurrence, nextRow.session)} size="lg">
+              <Play className="size-4 fill-current" strokeWidth={1.75} /> <span className="truncate">Start {nextRow.session.name}</span>
+            </Button>
+            <ShortButton occurrence={occurrence} session={nextRow.session} />
+          </div>
         ) : null}
         <div className="flex gap-1">
           <button className="h-11 flex-1 rounded-[10px] text-[15px] text-primary transition-opacity active:opacity-60" onClick={() => finishDay(occurrence, rows.length ? "finished" : "rest")} type="button">

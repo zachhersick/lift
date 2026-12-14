@@ -57,6 +57,7 @@ export function History() {
                   <span className="flex min-w-0 flex-1 flex-col">
                     <span className="truncate text-[15px] font-medium">{workout.name}</span>
                     <span className="truncate text-[13px] text-muted-foreground">
+                      {workout.shortened ? "Short version · " : ""}
                       {format.duration(workout.finishedAt - workout.startedAt)} · {format.plural(workoutSetCount(workout), "set")} · {(workout.entries || []).slice(0, 2).map((e: any) => exerciseName(e.exerciseId)).join(", ")}
                     </span>
                   </span>
@@ -218,7 +219,7 @@ export function WorkoutDetail({ id }: { id: string }) {
       <TopBar
         backLabel={justFinished ? "Today" : "History"}
         backTo={justFinished ? "today" : "history"}
-        subtitle={`${format.date(workout.startedAt, { weekday: "long", month: "long", day: "numeric" })} at ${format.time(workout.startedAt)}`}
+        subtitle={`${format.date(workout.startedAt, { weekday: "long", month: "long", day: "numeric" })} at ${format.time(workout.startedAt)}${workout.shortened ? " · Short version" : ""}`}
         title={workout.name}
         trailing={
           <button aria-label="Edit workout" className="grid size-9 place-items-center rounded-full bg-muted text-primary active:bg-accent" onClick={() => go(`workout/${id}`)} type="button">

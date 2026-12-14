@@ -165,6 +165,7 @@ export function exerciseHistory(workouts, exerciseId, { excludeId = null, before
       const point = {
         workoutId: workout.id,
         date: workout.startedAt,
+        unstick: entry.unstick?.kind || null,
         sets,
         topSet: top,
         topWeight: Number(top.weight) || 0,
@@ -247,6 +248,20 @@ export function isPersonalRecord(set, priorRecords, track = "strength") {
 
 const fmt = (n) => String(Math.round(n * 100) / 100);
 
+// Sessions since a lift last beat its best estimated 1RM. `history` is oldest
+// first.
+export function stalledSince(history) {
+  let best = 0;
+  let since = 0;
+  for (const point of history) {
+    if (point.bestE1rm > best + 0.01) {
+      best = point.bestE1rm;
+      since = 0;
+    } else since += 1;
+  }
+  return since;
+}
+
 // Double progression: work up to the top of the rep range on every set, then
 // add weight and start back at the bottom of the range.
 export function suggestion(previous, target = {}, step = 5, track = "strength", speedUnit = "mph") {
@@ -274,6 +289,13 @@ export function suggestion(previous, target = {}, step = 5, track = "strength", 
   const minReps = Math.min(...reps);
   const maxReps = Math.max(...reps);
   const { repMin, repMax } = target;
+  // Last time tried another rep range for a day: its weight says nothing about
+  // this range, so pick up from the weight before it.
+  const tried = previous?.unstick;
+  if (tried?.kind === "range" && repMin && (tried.repMin !== repMin || tried.repMax !== repMax)) {
+    const weight = tried.base?.[sets[0].side || ""] ?? Object.values(tried.base || {})[0];
+    if (weight) return { kind: "back", weight, reps: repMin, text: `Back to ${fmt(weight)} for ${repMin}–${repMax}` };
+  }
   if (top === 0) return { kind: "reps", weight: 0, reps: maxReps + 1, text: `Beat ${maxReps} reps` };
   if (!repMin || !repMax) return { kind: "reps", weight: top, reps: minReps + 1, text: `Beat ${fmt(top)} × ${maxReps}` };
   if (minReps >= repMax) return { kind: "up", weight: top + step, reps: repMin, text: `You hit ${repMax}+ on every set. Go up to ${fmt(top + step)}` };
@@ -299,8 +321,13 @@ export function placeholderFor(entry, setIndex, previous, hint) {
   const sidedBefore = done.some((item) => item.side);
   const sameType = side && !sidedBefore ? done.filter((item) => (item.type || "working") === type) : done.filter(like);
   const prev = sameType[Math.min(typeIndex, sameType.length - 1)] || (type === "warmup" || side ? null : done[Math.min(setIndex, done.length - 1)]) || null;
+  // A change chosen for today (adapt.js) has its own numbers for every set; a
+  // set added later takes the last ones for its side.
+  const changed = type === "warmup" ? null : (entry.unstick?.rows || []).filter((row) => (row.side || null) === side);
+  const row = changed?.find((item) => item.setId === set.id) || changed?.[changed.length - 1];
   const out = (() => {
-    if (hint?.kind === "up" && type !== "warmup") return { weight: hint.weight, reps: hint.reps, incline: null, speed: null, seconds: null, meters: null, prev };
+    if (row) return { weight: row.weight, reps: row.reps, incline: null, speed: null, seconds: null, meters: null, prev };
+    if ((hint?.kind === "up" || hint?.kind === "back") && type !== "warmup") return { weight: hint.weight, reps: hint.reps, incline: null, speed: null, seconds: null, meters: null, prev };
     const value = (field) => (prev && prev[field] != null ? Number(prev[field]) : null);
     // Strength rows always had both numbers; a missing weight meant bodyweight.
     const strength = prev && prev.seconds == null && prev.meters == null;

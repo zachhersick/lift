@@ -9,6 +9,20 @@
 
 export const RELEASES = [
   {
+    id: "2026-12-13",
+    title: "Short on time, and help for stuck lifts",
+    items: [
+      {
+        title: "Short on time?",
+        body: "Tap the timer next to Start on Today and pick 20, 30 or 45 minutes. Lift keeps your big lifts, trims the rest and shows you what's left out before you begin. It still counts as doing the session, and you can add exercises back as you go."
+      },
+      {
+        title: "Try something different on a stuck lift",
+        body: "When a lift hasn't beaten its best in a few sessions, its card offers changes for today: go lighter, switch reps, or do one heavy set then lighter ones. Pick one and the numbers fill in for you. Your split only changes if you say so at the end."
+      }
+    ]
+  },
+  {
     id: "2026-12-12",
     title: "A livelier workout screen",
     items: [

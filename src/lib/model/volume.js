@@ -211,6 +211,9 @@ export const isPull = (exercise) =>
 export const isPush = (exercise) => ["chest", "triceps"].includes(exercise?.muscle) || (groupOf(exercise) === "shoulders" && !isPull(exercise));
 export const isCompound = (exercise) => trackOf(exercise) === "strength" && (indirectMuscles(exercise).length > 0 || /squat|deadlift|press|row/i.test(exercise?.name || ""));
 
+// A different rep range for a lift that stalled in the one it has.
+export const freshRange = (repMax, compound) => ((repMax || 12) <= 8 ? [8, 12] : compound ? [5, 8] : [12, 20]);
+
 // Exercises to suggest when a muscle needs more sets.
 export const GO_TO = { chest: "Incline Dumbbell Press", back: "Lat Pulldown", shoulders: "Dumbbell Lateral Raise", biceps: "Dumbbell Curl", triceps: "Rope Pushdown", quads: "Leg Press", hamstrings: "Lying Leg Curl", glutes: "Hip Thrust", calves: "Standing Calf Raise" };
 

@@ -62,6 +62,7 @@ for social features, AI-sharing consent and the legal pages.
 | `src/components/ui/`, `src/components/kokonutui/` | Existing UI components styled for Lift |
 | `src/lib/model.js` | The public index of Lift's pure logic (shared with the server and tests): it re-exports by name from the modules below, so import from it, never from a module |
 | `src/lib/model/core.js`, `plates.js`, `workout.js`, `volume.js` | Records, splits, tracking types, history, PRs, progression, dates and `newer()`; plate math and warm-ups; supersets, focus steps and `splitDiff`; muscles, weekly sets, streaks and rings |
+| `src/lib/model/adapt.js`, `src/components/adapt-sheets.tsx` | Changing today's workout, not the plan: `shortOptions()`/`shortenWorkout()` trim a session to the minutes you have, `unstickOptions()`/`applyUnstick()` change the load or reps on a stalled lift; their sheets on Today and the exercise card |
 | `src/lib/model/program.js` | Sessions per split day (`daySessions`), shared routines, training-day occurrences and the rotation (`programState`, `nextSplitDay`), `workoutFromSession` and `programSummary` |
 | `src/components/training-day.tsx` | A training day's session rows on Today, with the start/skip/later sheet |
 | `src/lib/whats-new.js`, `src/components/whats-new.tsx`, `src/pages/whats-new.tsx` | Release notes in plain words (`RELEASES`, newest first), the sheet that opens once per device after an update with something new, and the full list under Settings → What's new |
@@ -141,7 +142,8 @@ returns to the foreground, so keep in-progress work surviving a reload.
   `src/lib/model/` module and add each new public name to the list in
   `model.js` (a helper only siblings use stays out of it). Modules import
   each other in one direction (core ← program ← volume ← nutrition ← coach ←
-  analyzer, social); don't add a cycle.
+  analyzer, social; `adapt.js` sits on core, program, plates, workout and
+  volume); don't add a cycle.
 - Read signals through the existing `useValue` hook in React. Write records
   through the store's save/update/remove APIs so persistence and sync stay intact.
 - Reuse `kit.tsx`, UI components, theme tokens and existing motion patterns.
@@ -298,6 +300,17 @@ below for whatever area you touch.
   (`target`), so history keeps the plan it was done to. Merging stays
   whole-record: two devices skipping different sessions of one day offline at
   once keep only the newer skip.
+- A workout can differ from its plan on purpose, in two optional fields.
+  `shortened: { minutes, left }` marks one trimmed for time: it completes its
+  session like any other, and `splitDiff()` never reads its cuts as changes to
+  the split. `left` holds whole entries while the workout runs (Add back) and
+  only exercise ids once it's finished. `entry.unstick` is a change picked for
+  a stalled lift, with a weight and reps per set (`rows`) that
+  `placeholderFor()` shows; warm-ups ignore it. Only its `range` kind changes
+  `repMin`/`repMax` (the plan's are in `was`), and only then does `splitDiff()`
+  offer to keep it. If it isn't kept, `suggestion()` goes back to the weight in
+  `base`. Set or clear it through `applyUnstick()`. It isn't offered again for
+  `STALL_SESSIONS` sessions. Neither feature writes to the split.
 - Assessments are `assessment` records, one per measurement (`name`, `date`,
   `unit` from `ASSESSMENT_UNITS`, `left`/`right`/`value`, `notes`,
   `exerciseId`, `goal`), grouped by name. Write them through

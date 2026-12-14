@@ -11,6 +11,7 @@
 //   plates     plate math, loadable weights, warm-up sets
 //   workout    supersets, focus steps, split vs. what you actually did
 //   volume     muscles and groups, weekly sets, streaks, rings, bodyweight average
+//   adapt      a workout trimmed to the time you have, changes for a stuck lift
 //   nutrition  macros, micronutrients, intake, weight trend, maintenance, targets
 //   coach      strength momentum, the coaching context, insights() cards
 //   assessments  functional measurements: series, side-to-side differences
@@ -59,6 +60,7 @@ export {
   isPersonalRecord,
   suggestion,
   placeholderFor,
+  stalledSince,
   trend,
   startOfWeek,
   newSet,
@@ -124,6 +126,16 @@ export {
   VOLUME_RANGE,
   splitWeeklySets
 } from "./model/volume.js";
+export {
+  SHORT_MINUTES,
+  STALL_SESSIONS,
+  estimateMinutes,
+  timeScale,
+  shortenWorkout,
+  shortOptions,
+  unstickOptions,
+  applyUnstick
+} from "./model/adapt.js";
 export {
   MACROS,
   GOALS,
